@@ -80,3 +80,19 @@ def arkit_to_unity_quat(q: Quat) -> Quat:
     # Mirror across the XY plane. This also maps the ARKit camera's -Z view
     # direction onto Unity's +Z view direction.
     return (-q[0], -q[1], q[2], q[3])
+
+
+def lerp3(a: Vec3, b: Vec3, t: float) -> Vec3:
+    return (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t)
+
+
+def q_slerp(a: Quat, b: Quat, t: float) -> Quat:
+    dot = sum(x * y for x, y in zip(a, b))
+    if dot < 0:  # take the short way round
+        b, dot = tuple(-c for c in b), -dot  # type: ignore[assignment]
+    if dot > 0.9995:
+        return q_norm(tuple(x + (y - x) * t for x, y in zip(a, b)))  # type: ignore[arg-type]
+    th = math.acos(dot)
+    s = math.sin(th)
+    wa, wb = math.sin((1 - t) * th) / s, math.sin(t * th) / s
+    return tuple(wa * x + wb * y for x, y in zip(a, b))  # type: ignore[return-value]

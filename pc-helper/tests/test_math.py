@@ -61,3 +61,29 @@ def test_codec_formats():
     c = PoseCodec()
     c.decode([1, 2, 3, 0, 0, 0, 1])
     assert c.fmt == "quat"
+
+
+def test_set_scale_does_not_jump():
+    cam = CameraPose((0, 0, 0), (0, 0, 0, 1))
+    m = PoseMapper()
+    m.calibrate(cam, (0, 0, 0), (0, 0, 0, 1))
+    before = m.map((1, 0, 0), (0, 0, 0, 1))
+    m.set_scale(10, (1, 0, 0), (0, 0, 0, 1))
+    assert close(m.map((1, 0, 0), (0, 0, 0, 1)).pos, before.pos)
+    assert close(m.map((1.1, 0, 0), (0, 0, 0, 1)).pos, (2, 0, 0))
+
+
+def test_smoother_and_path():
+    from vrc_phone_camera.motion import Smoother, smooth_path
+    s = Smoother(0.5)
+    a = CameraPose((0, 0, 0), (0, 0, 0, 1))
+    b = CameraPose((1, 0, 0), q_axis_angle((0, 1, 0), 90))
+    s(a, 0.0)
+    mid = s(b, 0.05)
+    assert 0 < mid.pos[0] < 1
+    for i in range(1, 100):
+        out = s(b, 0.05 + i * 0.05)
+    assert close(out.pos, b.pos, 1e-3)
+    path = [(i / 60, CameraPose((i % 2 * 0.1, 0, 0), (0, 0, 0, 1))) for i in range(60)]
+    sm = smooth_path(path)
+    assert max(p.pos[0] for _, p in sm[10:50]) < 0.07  # jitter flattened

@@ -1,0 +1,354 @@
+"""Built-in low-latency video streamer (replaces OBS + MediaMTX).
+
+VRChat camera --Spout--> SpoutSource --> H.264 (GPU if available) --WebRTC--> phone
+
+The phone (or a PC browser) connects with WHEP: POST /<path>/whep with an SDP
+offer. Same URL scheme as MediaMTX, so the app works with either.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import fractions
+import logging
+import threading
+import time
+from typing import Iterator
+
+import av
+import numpy as np
+from aiohttp import web
+from aiortc import RTCPeerConnection, RTCSessionDescription, VideoStreamTrack
+from aiortc import rtcrtpsender
+from aiortc.codecs import h264 as aiortc_h264
+
+log = logging.getLogger("stream")
+
+# ---------------------------------------------------------------- sources
+
+
+class FrameSource:
+    """Holds the newest frame. Subclasses fill it from a thread."""
+
+    def __init__(self) -> None:
+        self._frame: np.ndarray | None = None
+        self._seq = 0
+        self._cond = threading.Condition()
+        self.status = "starting"
+
+    def publish(self, frame: np.ndarray) -> None:
+        with self._cond:
+            self._frame = frame
+            self._seq += 1
+            self._cond.notify_all()
+
+    def wait_newer(self, seq: int, timeout: float) -> tuple[int, np.ndarray | None]:
+        with self._cond:
+            self._cond.wait_for(lambda: self._seq != seq, timeout)
+            return self._seq, self._frame
+
+    def start(self) -> None:
+        threading.Thread(target=self.run, daemon=True, name=type(self).__name__).start()
+
+    def run(self) -> None:  # pragma: no cover - overridden
+        raise NotImplementedError
+
+
+class TestPatternSource(FrameSource):
+    """Moving test image, for checking the stream without VRChat."""
+
+    def __init__(self, width: int = 1280, height: int = 720, fps: int = 60) -> None:
+        super().__init__()
+        self.w, self.h, self.fps = width, height, fps
+
+    def run(self) -> None:
+        self.status = "test pattern"
+        y, x = np.mgrid[0 : self.h, 0 : self.w]
+        base = np.zeros((self.h, self.w, 4), np.uint8)
+        base[..., 0] = (x * 255 // self.w).astype(np.uint8)
+        base[..., 1] = (y * 255 // self.h).astype(np.uint8)
+        base[..., 3] = 255
+        t0 = time.perf_counter()
+        n = 0
+        while True:
+            f = base.copy()
+            # A white bar sweeping left to right makes delay easy to eyeball.
+            pos = int((time.perf_counter() - t0) * 400) % self.w
+            f[:, max(0, pos - 20) : pos, :3] = 255
+            self.publish(f)
+            n += 1
+            time.sleep(max(0.0, t0 + n / self.fps - time.perf_counter()))
+
+
+class SpoutSource(FrameSource):
+    """Reads VRChat's camera feed from Spout (Windows only)."""
+
+    def __init__(self, sender: str = "", flip: bool = False) -> None:
+        super().__init__()
+        self.sender = sender
+        self.flip = flip
+
+    def run(self) -> None:
+        try:
+            import SpoutGL
+            from SpoutGL.enums import GL_RGBA
+        except ImportError:
+            self.status = "SpoutGL not installed (pip install SpoutGL)"
+            log.error(self.status)
+            return
+        with SpoutGL.SpoutReceiver() as rx:
+            if self.sender:
+                rx.setReceiverName(self.sender)
+            try:
+                senders = rx.getSenderList()
+                log.info("Spout senders found: %s", senders or "none yet")
+            except Exception:  # noqa: BLE001 - optional info only
+                pass
+            buf: np.ndarray | None = None
+            self.status = "waiting for VRChat Spout stream"
+            last_wait_log = 0.0
+            while True:
+                ok = rx.receiveImage(buf, GL_RGBA, self.flip, 0)
+                if not ok:
+                    if time.time() - last_wait_log > 10:
+                        log.info("Waiting for Spout... turn on Stream mode / Spout in the VRChat camera")
+                        last_wait_log = time.time()
+                    self.status = "waiting for VRChat Spout stream"
+                    time.sleep(0.05)
+                    continue
+                if rx.isUpdated() or buf is None:
+                    w, h = rx.getSenderWidth(), rx.getSenderHeight()
+                    if w == 0 or h == 0:
+                        continue
+                    buf = np.zeros((h, w, 4), np.uint8)
+                    log.info("Spout connected: %dx%d", w, h)
+                    self.status = f"Spout {w}x{h}"
+                    continue
+                if rx.isFrameNew():
+                    self.publish(buf.copy())
+                # Poll at up to ~120 Hz. Spout has no reliable "frame ready" wait
+                # unless the sender enables frame sync.
+                time.sleep(0.008)
+
+
+# ---------------------------------------------------------------- encoder
+
+# Faster encoders first. Each is tried once; the first that opens is used.
+ENCODERS: list[tuple[str, dict[str, str]]] = [
+    ("h264_nvenc", {"preset": "p1", "tune": "ull", "zerolatency": "1", "rc": "cbr",
+                    "bf": "0", "delay": "0", "profile": "baseline", "forced-idr": "1"}),
+    ("h264_amf", {"usage": "ultralowlatency", "quality": "speed", "rc": "cbr",
+                  "bf": "0", "profile": "constrained_baseline"}),
+    ("h264_qsv", {"preset": "veryfast", "low_power": "1", "async_depth": "1", "bf": "0",
+                  "profile": "baseline"}),
+    ("libx264", {"preset": "ultrafast", "tune": "zerolatency", "level": "42"}),
+]
+
+_chosen: tuple[str, dict[str, str]] | None = None
+
+
+def pick_encoder(prefer: str = "auto") -> tuple[str, dict[str, str]]:
+    global _chosen
+    if _chosen:
+        return _chosen
+    candidates = ENCODERS if prefer == "auto" else [e for e in ENCODERS if e[0] == prefer] or ENCODERS
+    for name, opts in candidates:
+        try:
+            c = av.CodecContext.create(name, "w")
+            c.width, c.height, c.pix_fmt = 256, 144, "yuv420p"
+            c.time_base = fractions.Fraction(1, 60)
+            c.options = dict(opts)
+            c.open()
+            list(c.encode(av.VideoFrame(256, 144, "yuv420p")))
+            _chosen = (name, opts)
+            log.info("Video encoder: %s", name)
+            return _chosen
+        except Exception as e:  # noqa: BLE001 - try the next one
+            log.debug("encoder %s unavailable: %s", name, e)
+    raise RuntimeError("No H.264 encoder available")
+
+
+class FastH264Encoder(aiortc_h264.H264Encoder):
+    """aiortc's H.264 encoder, but using the GPU when possible, with no B-frames,
+    a higher bitrate range for home Wi-Fi, and fewer encoder restarts."""
+
+    min_bitrate = 2_000_000
+    max_bitrate = 12_000_000
+    start_bitrate = 6_000_000
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._rate = self.start_bitrate
+
+    @property
+    def target_bitrate(self) -> int:
+        return self._rate
+
+    @target_bitrate.setter
+    def target_bitrate(self, bitrate: int) -> None:
+        self._rate = max(self.min_bitrate, min(bitrate, self.max_bitrate))
+
+    def _encode_frame(self, frame: av.VideoFrame, force_keyframe: bool) -> Iterator[bytes]:
+        c = self.codec
+        if c and (frame.width != c.width or frame.height != c.height
+                  or abs(self._rate - c.bit_rate) / c.bit_rate > 0.3):
+            self.reset()
+        frame.pict_type = av.video.frame.PictureType.I if force_keyframe else av.video.frame.PictureType.NONE
+        if self.codec is None:
+            name, opts = pick_encoder()
+            c = av.CodecContext.create(name, "w")
+            c.width, c.height = frame.width, frame.height
+            c.bit_rate = self._rate
+            c.pix_fmt = "yuv420p"
+            c.framerate = fractions.Fraction(60, 1)
+            c.time_base = fractions.Fraction(1, 60)
+            c.gop_size = 120
+            c.max_b_frames = 0
+            c.options = dict(opts)
+            if name == "libx264":
+                c.profile = "Baseline"
+            self.codec = c
+        data = b"".join(bytes(p) for p in self.codec.encode(frame))
+        if data:
+            yield from self._split_bitstream(data)
+
+
+def install_encoder() -> None:
+    original = rtcrtpsender.get_encoder
+
+    def get_encoder(codec):
+        if codec.mimeType.lower() == "video/h264":
+            return FastH264Encoder()
+        return original(codec)
+
+    rtcrtpsender.get_encoder = get_encoder
+
+
+# ---------------------------------------------------------------- track
+
+
+class SourceTrack(VideoStreamTrack):
+    def __init__(self, source: FrameSource, size: tuple[int, int] | None, max_fps: int) -> None:
+        super().__init__()
+        self.source = source
+        self.size = size
+        self.min_interval = 1.0 / max_fps
+        self._seq = 0
+        self._t0: float | None = None
+        self._last = 0.0
+
+    async def recv(self) -> av.VideoFrame:
+        loop = asyncio.get_running_loop()
+        while True:
+            seq, arr = await loop.run_in_executor(None, self.source.wait_newer, self._seq, 1.0)
+            if arr is not None:
+                break
+        self._seq = seq
+        now = time.perf_counter()
+        wait = self._last + self.min_interval - now
+        if wait > 0:
+            await asyncio.sleep(wait)
+            now = time.perf_counter()
+        self._last = now
+        if self._t0 is None:
+            self._t0 = now
+        frame = av.VideoFrame.from_ndarray(arr, format="rgba")
+        if self.size and (frame.width, frame.height) != self.size:
+            frame = frame.reformat(width=self.size[0], height=self.size[1], format="yuv420p")
+        else:
+            frame = frame.reformat(format="yuv420p")
+        frame.pts = int((now - self._t0) * 90000)
+        frame.time_base = fractions.Fraction(1, 90000)
+        return frame
+
+
+# ---------------------------------------------------------------- server
+
+PLAYER_HTML = """<!DOCTYPE html><html><head><meta name=viewport content="width=device-width">
+<style>html,body{margin:0;height:100%;background:#000}video{width:100%;height:100%;object-fit:contain}</style>
+</head><body><video id=v autoplay playsinline muted></video><script>
+(async()=>{const pc=new RTCPeerConnection();pc.addTransceiver('video',{direction:'recvonly'});
+pc.ontrack=e=>{try{e.receiver.jitterBufferTarget=0}catch(_){};document.getElementById('v').srcObject=e.streams[0]};
+await pc.setLocalDescription(await pc.createOffer());
+await new Promise(r=>{if(pc.iceGatheringState==='complete')r();pc.onicegatheringstatechange=()=>pc.iceGatheringState==='complete'&&r();setTimeout(r,1000)});
+const res=await fetch(location.pathname.replace(/\\/$/,'')+'/whep',{method:'POST',headers:{'Content-Type':'application/sdp'},body:pc.localDescription.sdp});
+await pc.setRemoteDescription({type:'answer',sdp:await res.text()});})();
+</script></body></html>"""
+
+CORS = {
+    "Access-Control-Allow-Origin": "*",
+    "Access-Control-Allow-Methods": "POST, OPTIONS, DELETE",
+    "Access-Control-Allow-Headers": "Content-Type",
+}
+
+
+def only_h264(sdp: str) -> str:
+    """Drop non-H.264 video codecs from an offer so the answer must pick H.264.
+    (aiortc ignores codec preferences when answering.)"""
+    import re
+
+    lines = sdp.splitlines()
+    drop: set[str] = set()
+    for ln in lines:
+        m = re.match(r"a=rtpmap:(\d+) (VP8|VP9|AV1|AV1X|H265)/", ln, re.I)
+        if m:
+            drop.add(m.group(1))
+    for ln in lines:
+        m = re.match(r"a=fmtp:(\d+) apt=(\d+)", ln)
+        if m and m.group(2) in drop:
+            drop.add(m.group(1))
+    out = []
+    for ln in lines:
+        if ln.startswith("m=video"):
+            parts = ln.split(" ")
+            ln = " ".join(parts[:3] + [pt for pt in parts[3:] if pt not in drop])
+        m = re.match(r"a=(rtpmap|fmtp|rtcp-fb):(\d+)", ln)
+        if m and m.group(2) in drop:
+            continue
+        out.append(ln)
+    return "\r\n".join(out) + "\r\n"
+
+
+class Streamer:
+    def __init__(self, source: FrameSource, path: str = "vrc", port: int = 8889,
+                 size: tuple[int, int] | None = (1280, 720), max_fps: int = 60) -> None:
+        self.source, self.path, self.port, self.size, self.max_fps = source, path, port, size, max_fps
+        self.pcs: set[RTCPeerConnection] = set()
+
+    async def whep(self, request: web.Request) -> web.Response:
+        offer = await request.text()
+        pc = RTCPeerConnection()
+        self.pcs.add(pc)
+
+        @pc.on("connectionstatechange")
+        async def _state() -> None:
+            log.info("Viewer %s: %s", request.remote, pc.connectionState)
+            if pc.connectionState in ("failed", "closed"):
+                await pc.close()
+                self.pcs.discard(pc)
+
+        await pc.setRemoteDescription(RTCSessionDescription(sdp=only_h264(offer), type="offer"))
+        pc.addTrack(SourceTrack(self.source, self.size, self.max_fps))
+        await pc.setLocalDescription(await pc.createAnswer())
+        return web.Response(status=201, text=pc.localDescription.sdp, content_type="application/sdp",
+                            headers={**CORS, "Location": f"/{self.path}/whep"})
+
+    async def options(self, request: web.Request) -> web.Response:
+        return web.Response(status=204, headers=CORS)
+
+    async def player(self, request: web.Request) -> web.Response:
+        return web.Response(text=PLAYER_HTML, content_type="text/html")
+
+    async def run(self) -> None:
+        install_encoder()
+        await asyncio.get_running_loop().run_in_executor(None, pick_encoder)
+        self.source.start()
+        app = web.Application()
+        app.router.add_post(f"/{self.path}/whep", self.whep)
+        app.router.add_route("OPTIONS", f"/{self.path}/whep", self.options)
+        app.router.add_get(f"/{self.path}", self.player)
+        runner = web.AppRunner(app, access_log=None)
+        await runner.setup()
+        await web.TCPSite(runner, "0.0.0.0", self.port).start()
+        log.info("Video on http://<this PC's IP>:%d/%s", self.port, self.path)
+        await asyncio.Event().wait()

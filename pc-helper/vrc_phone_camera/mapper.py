@@ -79,6 +79,15 @@ class PoseMapper:
         self._origin_phone_pos = u_pos
         self._yaw_fix = q_axis_angle((0, 1, 0), yaw_deg(cam.rot) - yaw_deg(u_rot))
 
+    def set_scale(self, scale: float, phone_pos: Vec3, phone_rot: Quat) -> None:
+        """Change movement scale without the camera jumping: re-anchor at the
+        current output pose."""
+        current = self.map(phone_pos, phone_rot)
+        self.scale = scale
+        if current is not None:
+            self._origin_cam = CameraPose(current.pos, self._origin_cam.rot)  # type: ignore[union-attr]
+            self._origin_phone_pos = arkit_to_unity_pos(phone_pos)
+
     def map(self, phone_pos: Vec3, phone_rot: Quat) -> CameraPose | None:
         if self._origin_cam is None or self._origin_phone_pos is None:
             return None

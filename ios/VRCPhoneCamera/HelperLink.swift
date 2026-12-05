@@ -12,6 +12,10 @@ final class HelperLink: ObservableObject {
     @Published var vrchatSeen = false
     @Published var note = ""
     @Published var lastPhoto: UIImage?
+    @Published var recording = false
+    @Published var playing = false
+    @Published var clipSeconds = 0.0
+    @Published var roll: Double = 0  // degrees, for the level indicator
 
     private var conn: NWConnection?
     private var host = ""
@@ -53,6 +57,11 @@ final class HelperLink: ObservableObject {
     }
     func setZoom(_ v: Double) { send(["t": "zoom", "v": v]) }
     func setTracking(_ on: Bool) { send(["t": "tracking", "v": on]) }
+    func set(_ key: String, _ v: Double) { send(["t": "set", "key": key, "v": v]) }
+    func setScale(_ v: Double) { send(["t": "scale", "v": v]) }
+    func setSmoothing(_ v: Double) { send(["t": "smooth", "v": v]) }
+    func setChatboxStatus(_ on: Bool) { send(["t": "chatbox_status", "v": on]) }
+    func rec(_ cmd: String) { send(["t": "rec", "v": cmd]) }
 
     private func receive(on c: NWConnection) {
         c.receiveMessage { [weak self] data, _, _, error in
@@ -73,6 +82,9 @@ final class HelperLink: ObservableObject {
             calibrated = msg["calibrated"] as? Bool ?? false
             vrchatSeen = msg["vrchat"] as? Bool ?? false
             note = msg["note"] as? String ?? ""
+            recording = msg["recording"] as? Bool ?? false
+            playing = msg["playing"] as? Bool ?? false
+            clipSeconds = msg["clip"] as? Double ?? 0
         case "photo":
             if let path = msg["path"] as? String, let port = msg["port"] as? Int {
                 Task { await self.downloadPhoto(path: path, port: port) }
