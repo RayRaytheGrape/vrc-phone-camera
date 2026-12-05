@@ -105,3 +105,16 @@ def test_fit_size():
     assert fit_size(1080, 1920, (1280, 720)) == (720, 1280)  # portrait keeps its shape
     assert fit_size(1280, 720, (1920, 1080)) == (1280, 720)  # no upscaling
     assert fit_size(2000, 1001, None) == (2000, 1000)        # even sizes
+
+
+def test_portrait_shaping():
+    import numpy as np
+    from vrc_phone_camera.streamer import VideoOptions, shape_for_phone
+    arr = np.zeros((1080, 1920, 4), np.uint8)
+    o = VideoOptions()
+    assert shape_for_phone(arr, o).shape == (1080, 1920, 4)  # landscape phone: untouched
+    o.portrait = True
+    assert shape_for_phone(arr, o).shape == (1080, 606, 4)   # centre 9:16 strip
+    o.portrait_mode = "rotate-cw"
+    assert shape_for_phone(arr, o).shape == (1920, 1080, 4)
+    assert shape_for_phone(np.zeros((1920, 1080, 4), np.uint8), o).shape == (1920, 1080, 4)

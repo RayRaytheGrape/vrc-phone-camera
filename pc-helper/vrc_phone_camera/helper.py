@@ -30,7 +30,16 @@ from .motion import Recorder, Smoother, smooth_path
 PHOTO_EXTS = {".png", ".jpg", ".jpeg"}
 CAMERA_SETTINGS = {"Zoom", "Exposure", "Aperture", "FocalDistance"}
 log = logging.getLogger("app")
-TURN_AROUND = q_axis_angle((0, 1, 0), 180)  # selfie: spin the camera around its own up axis
+TURN_AROUND = q_axis_angle((0, 1, 0), 180)
+# VRChat camera options that move or turn the camera on their own and fight the
+# phone (shows up as flicker/jitter). Names as shown in the VRChat camera menu.
+FIGHTING_OPTIONS = {
+    "LookAtMe": "Look-At-Me",
+    "AutoLevelRoll": "Auto Level Roll",
+    "AutoLevelPitch": "Auto Level Pitch",
+    "Flying": "Fly mode",
+    "SmoothMovement": "Smoothing",
+}  # selfie: spin the camera around its own up axis
 
 
 def default_pictures_dir() -> Path:
@@ -52,6 +61,8 @@ class Helper:
         self.tracking = True
         self.chatbox_status = False
         self.selfie = False
+        self.cam_flags: dict[str, bool] = {}
+        self.video_opts = None  # set by main() when streaming
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.sock.bind(("0.0.0.0", args.phone_port))
         self.lock = threading.Lock()
@@ -65,8 +76,15 @@ class Helper:
                 return
             with self.lock:
                 self.cam_pose = pose
-        elif self.args.verbose:
-            log.info("[vrc] %s %s", address, values)
+        else:
+            name = address.rsplit("/", 1)[-1]
+            if values and isinstance(values[0], bool):
+                was = self.cam_flags.get(name)
+                self.cam_flags[name] = values[0]
+                if values[0] and not was and name in FIGHTING_OPTIONS and self.mapper.calibrated:
+                    self.warn_fighting()
+            if self.args.verbose:
+                log.info("[vrc] %s %s", address, values)
 
     def start_osc_listener(self) -> None:
         d = dispatcher.Dispatcher()
@@ -143,7 +161,10 @@ class Helper:
         elif t == "rec":
             self.handle_rec(str(msg.get("v")))
         elif t == "orientation":
-            self.vrc.send_message("/usercamera/OrientationIsLandscape", bool(msg["landscape"]))
+            landscape = bool(msg["landscape"])
+            self.vrc.send_message("/usercamera/OrientationIsLandscape", landscape)
+            if self.video_opts:
+                self.video_opts.portrait = not landscape
         elif t == "ping":
             self.status()
         elif t == "hello":
@@ -209,6 +230,13 @@ class Helper:
             self.mapper.calibrate(self.unflip(path[-1][1]), *self.last_phone_pose)
         self.status("Move finished")
 
+    def warn_fighting(self) -> None:
+        on = [label for key, label in FIGHTING_OPTIONS.items() if self.cam_flags.get(key)]
+        if on:
+            msg = "Turn off " + ", ".join(on) + " in the VRChat camera to stop flicker"
+            log.info(msg)
+            self.status(msg)
+
     def unflip(self, pose: CameraPose) -> CameraPose:
         """The camera's 'phone-facing' pose, undoing the selfie turn if it's on."""
         return CameraPose(pose.pos, q_mul(pose.rot, TURN_AROUND)) if self.selfie else pose
@@ -225,6 +253,7 @@ class Helper:
         log.info("Calibrated at camera position %s", tuple(round(c, 2) for c in cam.pos))
         self.update_avatar_active()
         self.status("calibrated")
+        self.warn_fighting()
 
     def phone_loop(self) -> None:
         log.info("Listening for the phone on UDP %d", self.args.phone_port)
@@ -339,6 +368,8 @@ def main() -> None:
     ap.add_argument("--encoder", default="auto", help="auto, h264_nvenc, h264_amf, h264_qsv, libx264")
     ap.add_argument("--spout-sender", default="", help="Spout sender name (default: the active one)")
     ap.add_argument("--flip-video", action="store_true", help="Flip the video if it shows upside down")
+    ap.add_argument("--portrait-video", choices=["crop", "rotate-cw", "rotate-ccw", "off"], default="crop",
+                    help="How to make the video vertical when the phone is in portrait")
     ap.add_argument("--verbose", action="store_true")
     args = ap.parse_args()
 
@@ -361,7 +392,9 @@ def main() -> None:
         streamer.pick_encoder(args.encoder)
     source = (streamer.TestPatternSource() if args.video == "test"
               else streamer.SpoutSource(args.spout_sender, args.flip_video))
-    st = streamer.Streamer(source, port=args.video_port, size=parse_size(args.video_size), max_fps=args.fps)
+    helper.video_opts = streamer.VideoOptions(args.portrait_video)
+    st = streamer.Streamer(source, port=args.video_port, size=parse_size(args.video_size), max_fps=args.fps,
+                           opts=helper.video_opts)
     try:
         asyncio.run(st.run())
     except KeyboardInterrupt:

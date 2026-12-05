@@ -247,9 +247,39 @@ def auto_box(encoder: str) -> tuple[int, int]:
     return (1280, 720) if encoder == "libx264" else (1920, 1080)
 
 
+class VideoOptions:
+    """Live settings shared with the camera-control side."""
+
+    def __init__(self, portrait_mode: str = "crop") -> None:
+        self.portrait = False            # the phone is in portrait
+        self.portrait_mode = portrait_mode  # crop | rotate-cw | rotate-ccw | off
+
+
+def shape_for_phone(arr: np.ndarray, opts: VideoOptions | None) -> np.ndarray:
+    """Make the picture vertical when the phone is in portrait.
+
+    VRChat's Spout feed may stay landscape when its camera is set to portrait.
+    'crop' keeps the centre 9:16 strip (matches a portrait framing); the rotate
+    modes are for a feed that arrives turned on its side."""
+    if not opts or not opts.portrait or opts.portrait_mode == "off":
+        return arr
+    h, w = arr.shape[:2]
+    if h >= w:
+        return arr  # already vertical
+    if opts.portrait_mode == "rotate-cw":
+        return np.ascontiguousarray(np.rot90(arr, k=-1))
+    if opts.portrait_mode == "rotate-ccw":
+        return np.ascontiguousarray(np.rot90(arr, k=1))
+    cw = int(h * 9 / 16) & ~1
+    x0 = (w - cw) // 2
+    return np.ascontiguousarray(arr[:, x0 : x0 + cw])
+
+
 class SourceTrack(VideoStreamTrack):
-    def __init__(self, source: FrameSource, size: tuple[int, int] | None, max_fps: int) -> None:
+    def __init__(self, source: FrameSource, size: tuple[int, int] | None, max_fps: int,
+                 opts: VideoOptions | None = None) -> None:
         super().__init__()
+        self.opts = opts
         self.source = source
         self.size = size
         self.min_interval = 1.0 / max_fps
@@ -272,7 +302,7 @@ class SourceTrack(VideoStreamTrack):
         self._last = now
         if self._t0 is None:
             self._t0 = now
-        frame = av.VideoFrame.from_ndarray(arr, format="rgba")
+        frame = av.VideoFrame.from_ndarray(shape_for_phone(arr, self.opts), format="rgba")
         w, h = fit_size(frame.width, frame.height, self.size)
         frame = frame.reformat(width=w, height=h, format="yuv420p")
         frame.pts = int((now - self._t0) * 90000)
@@ -329,8 +359,10 @@ def only_h264(sdp: str) -> str:
 
 class Streamer:
     def __init__(self, source: FrameSource, path: str = "vrc", port: int = 8889,
-                 size: tuple[int, int] | None | str = "auto", max_fps: int = 60) -> None:
+                 size: tuple[int, int] | None | str = "auto", max_fps: int = 60,
+                 opts: VideoOptions | None = None) -> None:
         self.source, self.path, self.port, self.size, self.max_fps = source, path, port, size, max_fps
+        self.opts = opts or VideoOptions()
         self.pcs: set[RTCPeerConnection] = set()
 
     async def whep(self, request: web.Request) -> web.Response:
@@ -346,7 +378,7 @@ class Streamer:
                 self.pcs.discard(pc)
 
         await pc.setRemoteDescription(RTCSessionDescription(sdp=only_h264(offer), type="offer"))
-        pc.addTrack(SourceTrack(self.source, self.size, self.max_fps))
+        pc.addTrack(SourceTrack(self.source, self.size, self.max_fps, self.opts))
         await pc.setLocalDescription(await pc.createAnswer())
         return web.Response(status=201, text=pc.localDescription.sdp, content_type="application/sdp",
                             headers={**CORS, "Location": f"/{self.path}/whep"})

@@ -52,6 +52,7 @@ python -m vrc_phone_camera
 | `--fps 30` | Lower frame rate if the PC struggles |
 | `--encoder libx264` | Force an encoder. Default tries NVIDIA, AMD, Intel, then CPU |
 | `--flip-video` | If the picture is upside down |
+| `--portrait-video rotate-cw` | How portrait video is made vertical: `crop` (default, centre strip), `rotate-cw`, `rotate-ccw`, `off` |
 | `--video test` | Moving test image instead of VRChat, to check the stream |
 | `--video off` | Don't stream video (use OBS/MediaMTX instead) |
 | `--scale 2`, `--smoothing 0.5` | Starting movement scale and steadiness |
