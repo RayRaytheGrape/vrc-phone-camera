@@ -34,8 +34,8 @@ class CameraPose:
 class PoseCodec:
     """Reads and writes /usercamera/Pose arguments.
 
-    VRChat's docs don't state the format. We expect 6 floats
-    (position xyz, Unity euler xyz in degrees) and also accept 7
+    Confirmed on VRChat (Dec 2026): 6 floats
+    (position xyz, Unity euler xyz in degrees: pitch, yaw, roll). We also accept 7
     (position xyz, quaternion xyzw). The first message VRChat sends us
     decides which format we write back.
     """

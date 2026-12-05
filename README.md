@@ -14,7 +14,7 @@ iPhone app ◀──────── new photos (HTTP 9102) ──────
 
 | Step | State |
 |---|---|
-| 1. Check the `/usercamera/Pose` format on a real PC | Script ready: `pc-helper/probe_pose.py` |
+| 1. Check the `/usercamera/Pose` format on a real PC | Done: 6 floats, position + euler degrees; setting it works |
 | 2. Live video to the phone (OBS + MediaMTX) | Setup steps below |
 | 3. Move the camera with the phone, plus calibrate | Code written, not yet tested in game |
 | 4. Shutter, zoom, save to phone | Code written, not yet tested in game |
