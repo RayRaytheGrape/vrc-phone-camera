@@ -48,7 +48,9 @@ final class HelperLink: ObservableObject {
     }
 
     func calibrate() { send(["t": "calibrate"]) }
-    func capture() { send(["t": "capture"]) }
+    func capture(delay: Int = 0, chatbox: Bool = false) {
+        send(["t": "capture", "delay": delay, "chatbox": chatbox])
+    }
     func setZoom(_ v: Double) { send(["t": "zoom", "v": v]) }
     func setTracking(_ on: Bool) { send(["t": "tracking", "v": on]) }
 
@@ -97,6 +99,7 @@ final class HelperLink: ObservableObject {
                 PHAssetCreationRequest.forAsset().addResource(with: .photo, data: data, options: nil)
             }
             note = "Saved to Photos"
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
         } catch {
             note = "Couldn't save the photo"
         }

@@ -91,7 +91,9 @@ class Helper:
         elif t == "calibrate":
             self.calibrate()
         elif t == "capture":
-            self.vrc.send_message("/usercamera/Capture", True)
+            delay = max(0, min(30, int(msg.get("delay", 0))))
+            chat = bool(msg.get("chatbox", False))
+            threading.Thread(target=self.capture, args=(delay, chat), daemon=True).start()
         elif t == "zoom":
             self.vrc.send_message("/usercamera/Zoom", float(msg["v"]))
         elif t == "tracking":
@@ -100,6 +102,19 @@ class Helper:
         elif t == "hello":
             print(f"[phone] connected from {self.phone_addr[0]}")
             self.status("connected")
+
+    def chatbox(self, text: str) -> None:
+        # [text, send now (skip keyboard), play notification sound]
+        self.vrc.send_message("/chatbox/input", [text, True, False])
+
+    def capture(self, delay: int, chat: bool) -> None:
+        for n in range(delay, 0, -1):
+            if chat:
+                self.chatbox(f"📸 Photo in {n}...")
+            time.sleep(1)
+        self.vrc.send_message("/usercamera/Capture", True)
+        if chat:
+            self.chatbox("📸 Click!")
 
     def calibrate(self) -> None:
         with self.lock:
