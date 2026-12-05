@@ -24,11 +24,13 @@ from urllib.parse import quote
 from pythonosc import dispatcher, osc_server, udp_client
 
 from .mapper import CameraPose, PoseCodec, PoseMapper
+from .mathutil import q_axis_angle, q_mul
 from .motion import Recorder, Smoother, smooth_path
 
 PHOTO_EXTS = {".png", ".jpg", ".jpeg"}
 CAMERA_SETTINGS = {"Zoom", "Exposure", "Aperture", "FocalDistance"}
 log = logging.getLogger("app")
+TURN_AROUND = q_axis_angle((0, 1, 0), 180)  # selfie: spin the camera around its own up axis
 
 
 def default_pictures_dir() -> Path:
@@ -49,6 +51,7 @@ class Helper:
         self.last_phone_pose = None
         self.tracking = True
         self.chatbox_status = False
+        self.selfie = False
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.sock.bind(("0.0.0.0", args.phone_port))
         self.lock = threading.Lock()
@@ -90,6 +93,7 @@ class Helper:
             "playing": self.playing,
             "clip": round(self.recorder.duration, 1),
             "scale": self.mapper.scale,
+            "selfie": self.selfie,
             "note": note,
         })
 
@@ -102,6 +106,8 @@ class Helper:
                 return
             target = self.mapper.map(p, q)
             if target is not None:
+                if self.selfie:
+                    target = CameraPose(target.pos, q_mul(target.rot, TURN_AROUND))
                 out = self.smoother(target)
                 self.recorder.add(out)
                 self.send_pose(out)
@@ -127,6 +133,9 @@ class Helper:
             self.smoother.reset()
             self.update_avatar_active()
             self.status()
+        elif t == "selfie":
+            self.selfie = bool(msg["v"])
+            self.status("Selfie view" if self.selfie else "Normal view")
         elif t == "chatbox_status":
             self.chatbox_status = bool(msg["v"])
             if not self.chatbox_status:
@@ -193,8 +202,12 @@ class Helper:
         self.smoother.reset()
         # Re-anchor so live tracking resumes from where the move ended.
         if self.last_phone_pose and path:
-            self.mapper.calibrate(path[-1][1], *self.last_phone_pose)
+            self.mapper.calibrate(self.unflip(path[-1][1]), *self.last_phone_pose)
         self.status("Move finished")
+
+    def unflip(self, pose: CameraPose) -> CameraPose:
+        """The camera's 'phone-facing' pose, undoing the selfie turn if it's on."""
+        return CameraPose(pose.pos, q_mul(pose.rot, TURN_AROUND)) if self.selfie else pose
 
     def calibrate(self) -> None:
         with self.lock:
@@ -203,7 +216,7 @@ class Helper:
             return self.status("No movement from the phone yet")
         if cam is None:
             return self.status("No camera position from VRChat yet. Open the camera and move it a little.")
-        self.mapper.calibrate(cam, *self.last_phone_pose)
+        self.mapper.calibrate(self.unflip(cam), *self.last_phone_pose)
         self.smoother.reset()
         log.info("Calibrated at camera position %s", tuple(round(c, 2) for c in cam.pos))
         self.update_avatar_active()

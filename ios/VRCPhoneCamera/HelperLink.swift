@@ -61,6 +61,7 @@ final class HelperLink: ObservableObject {
     func setScale(_ v: Double) { send(["t": "scale", "v": v]) }
     func setSmoothing(_ v: Double) { send(["t": "smooth", "v": v]) }
     func setChatboxStatus(_ on: Bool) { send(["t": "chatbox_status", "v": on]) }
+    func setSelfie(_ on: Bool) { send(["t": "selfie", "v": on]) }
     func rec(_ cmd: String) { send(["t": "rec", "v": cmd]) }
 
     private func receive(on c: NWConnection) {

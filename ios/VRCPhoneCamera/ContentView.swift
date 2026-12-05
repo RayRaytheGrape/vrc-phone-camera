@@ -21,7 +21,9 @@ struct ContentView: View {
 
     // Camera values (VRChat defaults)
     @State private var zoom = 45.0
+    @State private var sentZoom = 45.0
     @State private var pinchStartZoom: Double?
+    @AppStorage("selfie") private var selfie = false
     @State private var exposure = 0.0
     @State private var aperture = 15.0
     @State private var focus = 1.5
@@ -105,6 +107,14 @@ struct ContentView: View {
                     tracking.toggle()
                     link.setTracking(tracking)
                 } label: { Image(systemName: tracking ? "location.fill" : "location.slash") }
+                Button {
+                    selfie.toggle()
+                    link.setSelfie(selfie)
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                } label: {
+                    Image(systemName: "arrow.triangle.2.circlepath.camera")
+                        .foregroundStyle(selfie ? .yellow : .white)
+                }
             }
             .buttonStyle(.bordered).font(.caption)
             moveButtons
@@ -133,7 +143,7 @@ struct ContentView: View {
             slider("Brightness", $exposure, -10...4) { link.set("Exposure", $0) }
             slider("Blur (lower = more)", $aperture, 1.4...32) { link.set("Aperture", $0) }
             slider("Focus distance", $focus, 0...10) { link.set("FocalDistance", $0) }
-            slider("Zoom", $zoom, 20...150) { link.setZoom($0) }
+            slider("Zoom", $zoom, 20...150) { sendZoom($0) }
             slider("Steadiness", $smoothing, 0...1) { link.setSmoothing($0) }
             HStack {
                 Text("Move scale").font(.caption2)
@@ -161,16 +171,29 @@ struct ContentView: View {
         }
     }
 
-    /// Pinch out to zoom in. VRChat's zoom value is a field of view, so smaller = closer.
+    /// Pinch out to zoom in, like the iPhone camera (higher VRChat zoom = closer).
+    /// At the limits we move the starting point along with the fingers, so
+    /// reversing the pinch responds right away instead of after a dead zone.
     private var pinchToZoom: some Gesture {
         MagnifyGesture()
             .onChanged { g in
+                let m = max(g.magnification, 0.01)
                 let start = pinchStartZoom ?? zoom
-                pinchStartZoom = start
-                zoom = min(150, max(20, start / g.magnification))
-                link.setZoom(zoom)
+                let raw = start * m
+                let clamped = min(150, max(20, raw))
+                if raw != clamped { pinchStartZoom = clamped / m } else { pinchStartZoom = start }
+                if clamped != zoom { zoom = clamped }
+                sendZoom(clamped)
             }
             .onEnded { _ in pinchStartZoom = nil }
+    }
+
+    /// Only send a zoom value when it really changed, so holding at a limit
+    /// doesn't flood VRChat with the same value.
+    private func sendZoom(_ v: Double) {
+        guard abs(v - sentZoom) >= 0.25 || (v != sentZoom && (v == 20 || v == 150)) else { return }
+        sentZoom = v
+        link.setZoom(v)
     }
 
     private var statusBadge: some View {
@@ -180,6 +203,7 @@ struct ContentView: View {
             : !link.calibrated ? ("Tap Calibrate", .yellow)
             : link.playing ? ("Playing move", .blue)
             : link.recording ? ("Recording move", .red)
+            : selfie ? ("Live · selfie", .green)
             : ("Live", .green)
         return Label(text, systemImage: "circle.fill")
             .font(.caption).foregroundStyle(color)
@@ -192,6 +216,7 @@ struct ContentView: View {
         link.setSmoothing(smoothing)
         link.setScale(scale)
         link.setChatboxStatus(chatboxStatus)
+        link.setSelfie(selfie)
     }
 
     private func cycleTimer() {

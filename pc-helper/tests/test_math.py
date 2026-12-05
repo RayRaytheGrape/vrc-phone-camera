@@ -87,3 +87,13 @@ def test_smoother_and_path():
     path = [(i / 60, CameraPose((i % 2 * 0.1, 0, 0), (0, 0, 0, 1))) for i in range(60)]
     sm = smooth_path(path)
     assert max(p.pos[0] for _, p in sm[10:50]) < 0.07  # jitter flattened
+
+
+def test_selfie_turn_faces_back():
+    from vrc_phone_camera.helper import TURN_AROUND
+    from vrc_phone_camera.mathutil import q_mul
+    rot = q_from_unity_euler(10, 30, 0)
+    f = q_rotate(rot, (0, 0, 1))
+    b = q_rotate(q_mul(rot, TURN_AROUND), (0, 0, 1))
+    assert close(b, tuple(-c for c in f))
+    assert close(q_rotate(q_mul(rot, TURN_AROUND), (0, 1, 0)), q_rotate(rot, (0, 1, 0)))  # stays upright

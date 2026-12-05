@@ -18,7 +18,8 @@ The PC app does camera control and video streaming in one program. OBS and Media
 - Live low-delay view on the phone, with a delay readout
 - Shutter button, volume buttons, photo timer with a chatbox countdown, haptics
 - Photos copied to the phone's Photos
-- Pinch to zoom, brightness, blur, focus distance, grid, level indicator
+- Selfie button (turns the camera around to face you)
+- Pinch to zoom (like the iPhone camera), brightness, blur, focus distance, grid, level indicator
 - Movement scale: tiny 0.1×, 1×, 3×, giant 10×
 - Steadiness (smoothing) slider
 - Record a camera move with the phone and replay it smoothly
