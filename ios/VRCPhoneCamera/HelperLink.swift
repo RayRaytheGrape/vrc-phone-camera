@@ -108,8 +108,9 @@ final class HelperLink: ObservableObject {
     // MARK: Sending
 
     /// Called from the ARKit thread at ~60 Hz, so it skips the main actor.
-    nonisolated func sendPose(position p: SIMD3<Float>, rotation q: simd_quatf) {
-        let msg: [String: Any] = ["t": "pose", "p": [p.x, p.y, p.z], "q": [q.imag.x, q.imag.y, q.imag.z, q.real]]
+    /// `seq` counts up so the PC can drop packets that arrive late or out of order.
+    nonisolated func sendPose(position p: SIMD3<Float>, rotation q: simd_quatf, seq: Int) {
+        let msg: [String: Any] = ["t": "pose", "n": seq, "p": [p.x, p.y, p.z], "q": [q.imag.x, q.imag.y, q.imag.z, q.real]]
         guard let data = try? JSONSerialization.data(withJSONObject: msg) else { return }
         Task { @MainActor in self.conn?.send(content: data, completion: .idempotent) }
     }
@@ -126,6 +127,7 @@ final class HelperLink: ObservableObject {
     func setLevelHorizon(_ on: Bool) { send(["t": "level", "v": on]) }
     func setHeightLock(_ on: Bool) { send(["t": "height_lock", "v": on]) }
     func setMode(_ mode: Int) { send(["t": "mode", "v": mode]) }
+    func setHeightOffset(_ v: Double) { send(["t": "height", "v": v]) }
     func setZoom(_ v: Double) { send(["t": "zoom", "v": v]) }
     func setTracking(_ on: Bool) { send(["t": "tracking", "v": on]) }
     func set(_ key: String, _ v: Double) { send(["t": "set", "key": key, "v": v]) }

@@ -156,3 +156,21 @@ def test_level_horizon_and_height_lock():
     assert abs(q_to_unity_euler(p.rot)[2]) < 1e-6 or abs(q_to_unity_euler(p.rot)[2] - 360) < 1e-6
     p2 = h.stabilize(CameraPose((1, 2.5, 0), (0, 0, 0, 1)))
     assert p2.pos[1] == 1.5
+
+
+def test_out_of_order_and_jump_guard():
+    import argparse
+    from vrc_phone_camera.helper import Helper
+    a = argparse.Namespace(vrc_host="127.0.0.1", vrc_port=9299, pose_format="auto", scale=1, smoothing=0,
+                           phone_port=0, verbose=False)
+    h = Helper(a)
+    h.mapper.calibrate(CameraPose((0, 1, 0), (0, 0, 0, 1)), (0, 0, 0), (0, 0, 0, 1))
+    h.handle_phone({"t": "pose", "n": 5, "p": [0, 0, 0.1], "q": [0, 0, 0, 1]})
+    first = h.target.pos
+    h.handle_phone({"t": "pose", "n": 4, "p": [0, 0, 0.5], "q": [0, 0, 0, 1]})  # late packet: ignored
+    assert h.target.pos == first
+    h.handle_phone({"t": "pose", "n": 6, "p": [5, 0, 0.1], "q": [0, 0, 0, 1]})   # ARKit jump: camera stays
+    assert close(h.target.pos, first)
+    h.handle_phone({"t": "height", "v": 0.5})
+    h.handle_phone({"t": "pose", "n": 7, "p": [5, 0, 0.1], "q": [0, 0, 0, 1]})
+    assert close(h.target.pos, (first[0], first[1] + 0.5, first[2]))

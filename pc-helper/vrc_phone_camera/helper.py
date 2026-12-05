@@ -70,6 +70,11 @@ class Helper:
         self.level_horizon = False
         self.height_lock: float | None = None
         self.want_height_lock = False
+        self.height_offset = float(getattr(args, "height_offset", 0.0))
+        self.target: CameraPose | None = None     # newest pose wanted, from the phone
+        self.target_time = 0.0
+        self.last_seq = -1
+        self.last_target_pos = None
         self.photo_paths: set[str] = set()  # only these files are served to the phone
         self.video_opts = None  # set by main() when streaming
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -161,24 +166,37 @@ class Helper:
             "selfie": self.selfie,
             "level": self.level_horizon,
             "height_lock": self.want_height_lock,
+            "height": self.height_offset,
             "note": note,
         })
 
     def handle_phone(self, msg: dict) -> None:
         t = msg.get("t")
         if t == "pose":
+            # Wi-Fi can deliver packets late or out of order; drop anything older
+            # than what we already have (that caused occasional back-jumps).
+            n = msg.get("n")
+            if isinstance(n, int):
+                if self.last_seq - 1000 < n <= self.last_seq:
+                    return
+                self.last_seq = n
             p, q = tuple(msg["p"]), tuple(msg["q"])
+            prev = self.last_phone_pose
             self.last_phone_pose = (p, q)
+            # ARKit sometimes re-finds its place and the position jumps. At 60 Hz a
+            # real hand can't move 30 cm between frames, so treat that as a glitch.
+            if prev and self.last_target_pos and sum((a - b) ** 2 for a, b in zip(p, prev[0])) > 0.09:
+                self.mapper.reanchor_position(self.last_target_pos, p)
             if not self.tracking or self.playing:
                 return
             target = self.mapper.map(p, q)
             if target is not None:
+                self.last_target_pos = target.pos
                 if self.selfie:
                     target = CameraPose(target.pos, q_mul(target.rot, TURN_AROUND))
-                target = self.stabilize(target)
-                out = self.smoother(target)
-                self.recorder.add(out)
-                self.send_pose(out)
+                with self.lock:
+                    self.target = self.stabilize(target)
+                    self.target_time = time.perf_counter()
         elif t == "calibrate":
             self.calibrate()
         elif t == "capture":
@@ -187,6 +205,8 @@ class Helper:
             threading.Thread(target=self.capture, args=(delay, bool(msg.get("chatbox")), burst), daemon=True).start()
         elif t == "level":
             self.level_horizon = bool(msg["v"])
+        elif t == "height":
+            self.height_offset = max(-2.0, min(3.0, float(msg["v"])))
         elif t == "height_lock":
             self.want_height_lock = bool(msg["v"])
             self.height_lock = None  # taken from the next pose
@@ -226,6 +246,7 @@ class Helper:
         elif t == "ping":
             self.status()
         elif t == "hello":
+            self.last_seq = -1  # the phone app (re)started and counts from 1 again
             log.info("Phone connected from %s", self.phone_addr[0] if self.phone_addr else "?")
             self.status("connected")
             if self.cam_state:
@@ -258,7 +279,29 @@ class Helper:
             if self.height_lock is None:
                 self.height_lock = pos[1]
             pos = (pos[0], self.height_lock, pos[2])
+        if self.height_offset:
+            pos = (pos[0], pos[1] + self.height_offset, pos[2])
         return CameraPose(pos, rot)
+
+    def output_loop(self) -> None:
+        """Send the camera pose to VRChat at a steady rate, smoothing toward the
+        newest phone pose. Decoupling from packet arrival hides Wi-Fi jitter."""
+        interval = 1.0 / self.args.rate
+        next_t = time.perf_counter()
+        while True:
+            next_t += interval
+            delay = next_t - time.perf_counter()
+            if delay > 0:
+                time.sleep(delay)
+            else:
+                next_t = time.perf_counter()  # fell behind; don't try to catch up
+            with self.lock:
+                target, age = self.target, time.perf_counter() - self.target_time
+            if target is None or self.playing or not self.tracking or age > 1.0:
+                continue  # phone quiet: leave the camera alone
+            out = self.smoother(target)
+            self.recorder.add(out)
+            self.send_pose(out)
 
     def chatbox_loop(self) -> None:
         # VRChat clears chatbox text after a while, so repeat it.
@@ -326,6 +369,8 @@ class Helper:
         self.mapper.calibrate(self.unflip(cam), *self.last_phone_pose)
         self.smoother.reset()
         self.height_lock = None
+        with self.lock:
+            self.target = None
         log.info("Calibrated at camera position %s", tuple(round(c, 2) for c in cam.pos))
         self.update_avatar_active()
         self.status("calibrated")
@@ -427,6 +472,7 @@ class Helper:
             self.start_photo_server()
         threading.Thread(target=self.chatbox_loop, daemon=True).start()
         threading.Thread(target=self.phone_loop, daemon=True).start()
+        threading.Thread(target=self.output_loop, daemon=True, name="pose-out").start()
 
 
 def advertise(args: argparse.Namespace):
@@ -483,6 +529,8 @@ def main() -> None:
     ap.add_argument("--http-port", type=int, default=9102)
     ap.add_argument("--scale", type=float, default=1.0, help="Metres in game per metre of phone movement")
     ap.add_argument("--smoothing", type=float, default=0.3, help="0 = raw, 1 = very smooth")
+    ap.add_argument("--height-offset", type=float, default=0.0, help="Raise (+) or lower (-) the camera, metres")
+    ap.add_argument("--rate", type=int, default=60, help="Camera updates sent to VRChat per second")
     ap.add_argument("--pose-format", choices=["auto", "euler", "quat"], default="auto")
     ap.add_argument("--pictures", type=Path, default=default_pictures_dir())
     # video

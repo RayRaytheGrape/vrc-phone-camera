@@ -88,6 +88,14 @@ class PoseMapper:
             self._origin_cam = CameraPose(current.pos, self._origin_cam.rot)  # type: ignore[union-attr]
             self._origin_phone_pos = arkit_to_unity_pos(phone_pos)
 
+    def reanchor_position(self, cam_pos: Vec3, phone_pos: Vec3) -> None:
+        """Keep the camera where it is while the phone's position jumps
+        (e.g. ARKit re-finding its place). Heading alignment is kept."""
+        if self._origin_cam is None:
+            return
+        self._origin_cam = CameraPose(cam_pos, self._origin_cam.rot)
+        self._origin_phone_pos = arkit_to_unity_pos(phone_pos)
+
     def map(self, phone_pos: Vec3, phone_rot: Quat) -> CameraPose | None:
         if self._origin_cam is None or self._origin_phone_pos is None:
             return None

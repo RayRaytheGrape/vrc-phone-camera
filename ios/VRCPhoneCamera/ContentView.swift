@@ -25,6 +25,7 @@ struct ContentView: View {
     @AppStorage("burst") private var burst = 1
     @AppStorage("levelHorizon") private var levelHorizon = false
     @AppStorage("heightLock") private var heightLock = false
+    @AppStorage("heightOffset") private var heightOffset = 0.0
 
     // Camera values (VRChat defaults)
     @State private var zoom = 45.0
@@ -96,47 +97,92 @@ struct ContentView: View {
 
     // MARK: - Layouts
 
+    /// Landscape: status top-left, tools bottom-left, shutter column on the right
+    /// with an icon rail beside it. Panels scroll instead of pushing things off screen.
     private var landscapeLayout: some View {
-        HStack(alignment: .top) {
-            VStack(alignment: .leading, spacing: 8) {
-                statusBadge
-                noteView
-                Spacer()
-                if showControls { controlsPanel.transition(.move(edge: .leading).combined(with: .opacity)) }
-                toolButtons
-            }
-            Spacer()
-            VStack(spacing: 14) {
-                Button("Calibrate", action: calibrate).buttonStyle(.borderedProminent).tint(.white.opacity(0.25))
-                shutterButton
-                modeButtons
-                moveButtons
-                thumbnail
+        GeometryReader { geo in
+            ZStack {
+                VStack(alignment: .leading, spacing: 8) {
+                    statusBadge
+                    noteView
+                    Spacer(minLength: 0)
+                    if showControls {
+                        controlsPanel(maxHeight: geo.size.height - 110)
+                            .transition(.move(edge: .leading).combined(with: .opacity))
+                    }
+                    toolButtons
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+
+                HStack(spacing: 10) {
+                    iconRail(vertical: true).frame(maxHeight: geo.size.height)
+                    VStack(spacing: 16) {
+                        calibrateButton
+                        shutterButton
+                        thumbnail
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
             }
         }
-        .padding()
+        .padding(12)
     }
 
+    /// Portrait: status and Calibrate on top, icon row and shutter bar at the bottom.
     private var portraitLayout: some View {
-        VStack(spacing: 10) {
-            HStack {
-                statusBadge
-                Spacer()
-                Button("Calibrate", action: calibrate).buttonStyle(.borderedProminent).tint(.white.opacity(0.25))
-            }
-            noteView
-            Spacer()
-            if showControls { controlsPanel.transition(.move(edge: .bottom).combined(with: .opacity)) }
-            HStack { modeButtons; Spacer(); moveButtons }
-            HStack(alignment: .center) {
-                thumbnail.frame(width: 60)
-                Spacer()
-                shutterButton
-                Spacer()
-                toolButtons.frame(width: 60)
+        GeometryReader { geo in
+            VStack(spacing: 10) {
+                HStack(alignment: .top) {
+                    VStack(alignment: .leading, spacing: 8) { statusBadge; noteView }
+                    Spacer(minLength: 8)
+                    calibrateButton
+                }
+                Spacer(minLength: 0)
+                if showControls {
+                    controlsPanel(maxHeight: geo.size.height * 0.45)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+                iconRail(vertical: false)
+                HStack(alignment: .center) {
+                    thumbnail.frame(width: 56)
+                    Spacer()
+                    shutterButton
+                    Spacer()
+                    toolButtons.frame(width: 56)
+                }
             }
         }
-        .padding()
+        .padding(12)
+    }
+
+    private var calibrateButton: some View {
+        Button(action: calibrate) {
+            Label("Calibrate", systemImage: "scope")
+                .font(.caption.weight(.semibold))
+                .padding(.horizontal, 12).padding(.vertical, 8)
+                .background(.ultraThinMaterial, in: Capsule())
+        }
+        .buttonStyle(PressScale())
+    }
+
+    /// All the small toggles in one strip. It scrolls if the screen is too small,
+    /// so buttons never end up off screen.
+    private func iconRail(vertical: Bool) -> some View {
+        let icons = Group { modeButtonsContent; moveButtonsContent }
+        return Group {
+            if vertical {
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(spacing: 8) { icons }.padding(.vertical, 4)
+                }
+                .fixedSize(horizontal: true, vertical: false)
+                .scrollBounceBehavior(.basedOnSize)
+            } else {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) { icons }.padding(.horizontal, 4)
+                }
+                .scrollBounceBehavior(.basedOnSize)
+            }
+        }
     }
 
     // MARK: - Pieces
@@ -182,8 +228,8 @@ struct ContentView: View {
         }
     }
 
-    private var modeButtons: some View {
-        HStack(spacing: 8) {
+    @ViewBuilder private var modeButtonsContent: some View {
+        Group {
             RoundIcon(system: "timer", label: timerSeconds == 0 ? nil : "\(timerSeconds)", tint: timerSeconds == 0 ? .white : .yellow) { cycleTimer() }
             RoundIcon(system: "square.stack.3d.up", label: burst == 1 ? nil : "×\(burst)", tint: burst == 1 ? .white : .yellow) {
                 burst = burst == 1 ? 3 : burst == 3 ? 5 : 1
@@ -198,8 +244,8 @@ struct ContentView: View {
     }
 
     /// Record a move with the phone, then replay it smoothly from the PC.
-    private var moveButtons: some View {
-        HStack(spacing: 8) {
+    @ViewBuilder private var moveButtonsContent: some View {
+        Group {
             RoundIcon(system: link.recording ? "stop.fill" : "record.circle", tint: link.recording ? .red : .white) {
                 link.rec(link.recording ? "stop" : "start")
             }
@@ -226,9 +272,19 @@ struct ContentView: View {
         }
     }
 
-    private var controlsPanel: some View {
+    private func controlsPanel(maxHeight: CGFloat) -> some View {
+        ScrollView(showsIndicators: true) { controlsContent }
+            .scrollBounceBehavior(.basedOnSize)
+            .frame(width: 300)
+            .frame(maxHeight: max(160, maxHeight))
+            .fixedSize(horizontal: false, vertical: true)
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
+    }
+
+    private var controlsContent: some View {
         VStack(alignment: .leading, spacing: 6) {
             slider("Zoom", $zoom, 20...150, "%.0f") { sendZoom($0) }
+            slider("Camera height", $heightOffset, -1...2, "%+.2f m") { link.setHeightOffset($0) }
             slider("Brightness", $exposure, -10...4, "%.1f") { link.set("Exposure", $0) }
             slider("Background blur", $aperture, 1.4...32, "f/%.1f", reversed: true) { link.set("Aperture", $0) }
             slider("Focus distance", $focus, 0...10, "%.1f m") { link.set("FocalDistance", $0) }
@@ -251,8 +307,6 @@ struct ContentView: View {
             .onChange(of: scale) { _, v in link.setScale(v) }
         }
         .padding(10)
-        .frame(width: 300)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
     }
 
     /// A labelled slider. `reversed` flips the direction (for blur: more blur = lower f-number).
@@ -332,6 +386,7 @@ struct ContentView: View {
         link.setLandscape(!portrait)
         link.setLevelHorizon(levelHorizon)
         link.setHeightLock(heightLock)
+        link.setHeightOffset(heightOffset)
     }
 
     /// Show VRChat's real camera values on the phone's controls, unless the

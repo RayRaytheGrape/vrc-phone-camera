@@ -59,6 +59,8 @@ python -m vrc_phone_camera
 | `--video test` | Moving test image instead of VRChat, to check the stream |
 | `--video off` | Don't stream video (use OBS/MediaMTX instead) |
 | `--scale 2`, `--smoothing 0.5` | Starting movement scale and steadiness |
+| `--height-offset 0.3` | Start with the camera raised (also a slider in the app) |
+| `--rate 90` | Camera updates per second sent to VRChat (default 60) |
 
 In VRChat: turn OSC on (Action Menu > Options > OSC), open the camera, switch it to **Stream** mode with Spout on, and keep the camera menu open. VRChat only accepts camera OSC while that menu is open.
 
