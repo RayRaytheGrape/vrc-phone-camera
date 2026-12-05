@@ -118,3 +118,41 @@ def test_portrait_shaping():
     o.portrait_mode = "rotate-cw"
     assert shape_for_phone(arr, o).shape == (1920, 1080, 4)
     assert shape_for_phone(np.zeros((1920, 1080, 4), np.uint8), o).shape == (1920, 1080, 4)
+
+
+def test_oscquery_flatten_and_state_sync():
+    import argparse
+    from vrc_phone_camera.helper import Helper
+    from vrc_phone_camera.vrc_query import flatten
+    tree = {"FULL_PATH": "/usercamera", "CONTENTS": {
+        "Zoom": {"FULL_PATH": "/usercamera/Zoom", "TYPE": "f", "VALUE": [60.0]},
+        "Mode": {"FULL_PATH": "/usercamera/Mode", "TYPE": "i", "VALUE": [2]},
+        "LookAtMe": {"FULL_PATH": "/usercamera/LookAtMe", "TYPE": "T", "VALUE": [False]},
+        "Pose": {"FULL_PATH": "/usercamera/Pose", "TYPE": "ffffff", "VALUE": [1, 2, 3, 0, 90, 0]},
+    }}
+    vals = flatten(tree)
+    assert vals["/usercamera/Zoom"] == 60.0 and vals["/usercamera/Pose"] == [1, 2, 3, 0, 90, 0]
+    a = argparse.Namespace(vrc_host="127.0.0.1", vrc_port=9299, pose_format="auto", scale=1, smoothing=0,
+                           phone_port=0, verbose=False)
+    h = Helper(a)
+    sent = []
+    h.send_phone = sent.append
+    h.on_query_values(vals)
+    assert h.cam_pose is not None and h.cam_pose.pos == (1.0, 2.0, 3.0)
+    assert sent[-1]["state"] == {"Zoom": 60.0, "Mode": 2, "LookAtMe": False}
+    h.on_query_values(vals)
+    assert len(sent) == 1  # nothing changed, nothing sent
+
+
+def test_level_horizon_and_height_lock():
+    import argparse
+    from vrc_phone_camera.helper import Helper
+    a = argparse.Namespace(vrc_host="127.0.0.1", vrc_port=9299, pose_format="auto", scale=1, smoothing=0,
+                           phone_port=0, verbose=False)
+    h = Helper(a)
+    h.level_horizon = True
+    h.want_height_lock = True
+    p = h.stabilize(CameraPose((0, 1.5, 0), q_from_unity_euler(10, 40, 25)))
+    assert abs(q_to_unity_euler(p.rot)[2]) < 1e-6 or abs(q_to_unity_euler(p.rot)[2] - 360) < 1e-6
+    p2 = h.stabilize(CameraPose((1, 2.5, 0), (0, 0, 0, 1)))
+    assert p2.pos[1] == 1.5

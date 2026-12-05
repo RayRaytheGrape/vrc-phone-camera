@@ -1,0 +1,107 @@
+"""Reads VRChat's live camera state through OSCQuery.
+
+VRChat runs a small web server on 127.0.0.1 and announces it on the network
+(service type _oscjson._tcp). Asking it for /usercamera returns the current value
+of every camera setting, so the app can show the real zoom, mode, orientation
+and so on without waiting for VRChat to report a change. It also tells us which
+port VRChat listens on for OSC, in case it isn't the default 9000.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import threading
+import time
+import urllib.request
+from typing import Any, Callable
+
+log = logging.getLogger("vrchat")
+
+
+def flatten(node: dict, out: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Turn an OSCQuery tree into {"/usercamera/Zoom": 45.0, ...}."""
+    out = {} if out is None else out
+    if "VALUE" in node and node.get("FULL_PATH"):
+        v = node["VALUE"]
+        if isinstance(v, list):
+            v = v[0] if len(v) == 1 else v
+        out[node["FULL_PATH"]] = v
+    for child in (node.get("CONTENTS") or {}).values():
+        if isinstance(child, dict):
+            flatten(child, out)
+    return out
+
+
+class VRChatQuery:
+    def __init__(self, on_values: Callable[[dict[str, Any]], None],
+                 on_osc_port: Callable[[int], None] | None = None, interval: float = 1.0) -> None:
+        self.on_values = on_values
+        self.on_osc_port = on_osc_port
+        self.interval = interval
+        self.http_port: int | None = None
+        self._zc = None
+
+    # ---- discovery ----
+    def start(self) -> None:
+        try:
+            from zeroconf import ServiceBrowser, Zeroconf
+        except ImportError:
+            log.info("zeroconf not installed; can't read VRChat's camera state")
+            return
+
+        query = self
+
+        class Listener:
+            def add_service(self, zc, type_, name):
+                self._check(zc, type_, name)
+
+            def update_service(self, zc, type_, name):
+                self._check(zc, type_, name)
+
+            def remove_service(self, zc, type_, name):
+                if name.startswith("VRChat-Client"):
+                    query.http_port = None
+
+            def _check(self, zc, type_, name):
+                if not name.startswith("VRChat-Client"):
+                    return
+                info = zc.get_service_info(type_, name, 2000)
+                if info and info.port and info.port != query.http_port:
+                    query.http_port = info.port
+                    log.info("Found VRChat (OSCQuery port %d)", info.port)
+                    query._read_host_info()
+
+        self._zc = Zeroconf()
+        ServiceBrowser(self._zc, "_oscjson._tcp.local.", Listener())
+        threading.Thread(target=self._poll, daemon=True, name="vrchat-query").start()
+
+    def _get(self, path: str) -> Any:
+        url = f"http://127.0.0.1:{self.http_port}{path}"
+        with urllib.request.urlopen(url, timeout=1.0) as r:  # noqa: S310 - local VRChat only
+            return json.loads(r.read().decode("utf-8"))
+
+    def _read_host_info(self) -> None:
+        try:
+            info = self._get("/?HOST_INFO")
+            port = int(info.get("OSC_PORT", 0))
+            if port and self.on_osc_port:
+                self.on_osc_port(port)
+        except Exception as e:  # noqa: BLE001 - VRChat may be starting up
+            log.debug("HOST_INFO failed: %s", e)
+
+    def _poll(self) -> None:
+        failures = 0
+        while True:
+            time.sleep(self.interval)
+            if not self.http_port:
+                continue
+            try:
+                values = flatten(self._get("/usercamera"))
+                failures = 0
+                if values:
+                    self.on_values(values)
+            except Exception as e:  # noqa: BLE001
+                failures += 1
+                if failures == 5:
+                    log.info("Can't read VRChat's camera state right now (%s)", e)

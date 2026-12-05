@@ -16,6 +16,7 @@ import json
 import logging
 import os
 import socket
+import sys
 import threading
 import time
 from pathlib import Path
@@ -24,10 +25,13 @@ from urllib.parse import quote
 from pythonosc import dispatcher, osc_server, udp_client
 
 from .mapper import CameraPose, PoseCodec, PoseMapper
-from .mathutil import q_axis_angle, q_mul
+from .mathutil import q_axis_angle, q_from_unity_euler, q_mul, q_to_unity_euler
 from .motion import Recorder, Smoother, smooth_path
 
 PHOTO_EXTS = {".png", ".jpg", ".jpeg"}
+# Camera settings mirrored to the phone so its controls show the real values.
+SYNCED_STATE = {"Mode", "Zoom", "Exposure", "Aperture", "FocalDistance", "OrientationIsLandscape",
+                "Streaming", "LookAtMe", "AutoLevelRoll", "AutoLevelPitch", "Flying", "SmoothMovement"}
 CAMERA_SETTINGS = {"Zoom", "Exposure", "Aperture", "FocalDistance"}
 log = logging.getLogger("app")
 TURN_AROUND = q_axis_angle((0, 1, 0), 180)
@@ -62,6 +66,11 @@ class Helper:
         self.chatbox_status = False
         self.selfie = False
         self.cam_flags: dict[str, bool] = {}
+        self.cam_state: dict[str, object] = {}
+        self.level_horizon = False
+        self.height_lock: float | None = None
+        self.want_height_lock = False
+        self.photo_paths: set[str] = set()  # only these files are served to the phone
         self.video_opts = None  # set by main() when streaming
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.sock.bind(("0.0.0.0", args.phone_port))
@@ -77,19 +86,57 @@ class Helper:
             with self.lock:
                 self.cam_pose = pose
         else:
-            name = address.rsplit("/", 1)[-1]
-            if values and isinstance(values[0], bool):
-                was = self.cam_flags.get(name)
-                self.cam_flags[name] = values[0]
-                if values[0] and not was and name in FIGHTING_OPTIONS and self.mapper.calibrated:
-                    self.warn_fighting()
+            if values:
+                self.update_cam_state({address.rsplit("/", 1)[-1]: values[0]})
             if self.args.verbose:
                 log.info("[vrc] %s %s", address, values)
+
+    def on_query_values(self, values: dict) -> None:
+        """Live values read from VRChat's OSCQuery server."""
+        pose = values.get("/usercamera/Pose")
+        if isinstance(pose, list):
+            decoded = self.codec.decode(pose)
+            if decoded:
+                with self.lock:
+                    self.cam_pose = decoded
+        self.update_cam_state({k.rsplit("/", 1)[-1]: v for k, v in values.items() if k.startswith("/usercamera/")})
+
+    def update_cam_state(self, changes: dict) -> None:
+        changed = {}
+        for name, v in changes.items():
+            if name not in SYNCED_STATE:
+                continue
+            if isinstance(v, bool):
+                was = self.cam_flags.get(name)
+                self.cam_flags[name] = v
+                if v and not was and name in FIGHTING_OPTIONS and self.mapper.calibrated:
+                    self.warn_fighting()
+            if isinstance(v, float):
+                v = round(v, 2)
+            if self.cam_state.get(name) != v:
+                self.cam_state[name] = v
+                changed[name] = v
+        if changed:
+            self.send_phone({"t": "cam", "state": changed})
+            if "OrientationIsLandscape" in changed and self.video_opts:
+                self.video_opts.portrait = not bool(changed["OrientationIsLandscape"])
+
+    def set_vrc_port(self, port: int) -> None:
+        if port != self.args.vrc_port and not self.args.vrc_port_set:
+            log.info("VRChat listens for OSC on port %d", port)
+            self.args.vrc_port = port
+            self.vrc = udp_client.SimpleUDPClient(self.args.vrc_host, port)
 
     def start_osc_listener(self) -> None:
         d = dispatcher.Dispatcher()
         d.map("/usercamera/*", self.on_vrc)
-        server = osc_server.ThreadingOSCUDPServer(("127.0.0.1", self.args.listen_port), d)
+        try:
+            server = osc_server.ThreadingOSCUDPServer(("127.0.0.1", self.args.listen_port), d)
+        except OSError:
+            # Another OSC app owns the port. We can still read the camera through OSCQuery.
+            log.warning("Port %d is used by another OSC app; reading the camera through OSCQuery instead",
+                        self.args.listen_port)
+            return
         threading.Thread(target=server.serve_forever, daemon=True).start()
         log.info("Listening for VRChat on 127.0.0.1:%d", self.args.listen_port)
 
@@ -112,6 +159,8 @@ class Helper:
             "clip": round(self.recorder.duration, 1),
             "scale": self.mapper.scale,
             "selfie": self.selfie,
+            "level": self.level_horizon,
+            "height_lock": self.want_height_lock,
             "note": note,
         })
 
@@ -126,6 +175,7 @@ class Helper:
             if target is not None:
                 if self.selfie:
                     target = CameraPose(target.pos, q_mul(target.rot, TURN_AROUND))
+                target = self.stabilize(target)
                 out = self.smoother(target)
                 self.recorder.add(out)
                 self.send_pose(out)
@@ -133,7 +183,15 @@ class Helper:
             self.calibrate()
         elif t == "capture":
             delay = max(0, min(30, int(msg.get("delay", 0))))
-            threading.Thread(target=self.capture, args=(delay, bool(msg.get("chatbox"))), daemon=True).start()
+            burst = max(1, min(10, int(msg.get("burst", 1))))
+            threading.Thread(target=self.capture, args=(delay, bool(msg.get("chatbox")), burst), daemon=True).start()
+        elif t == "level":
+            self.level_horizon = bool(msg["v"])
+        elif t == "height_lock":
+            self.want_height_lock = bool(msg["v"])
+            self.height_lock = None  # taken from the next pose
+        elif t == "mode":
+            self.vrc.send_message("/usercamera/Mode", int(msg["v"]))
         elif t == "zoom":
             self.vrc.send_message("/usercamera/Zoom", float(msg["v"]))
         elif t == "set" and msg.get("key") in CAMERA_SETTINGS:
@@ -170,20 +228,37 @@ class Helper:
         elif t == "hello":
             log.info("Phone connected from %s", self.phone_addr[0] if self.phone_addr else "?")
             self.status("connected")
+            if self.cam_state:
+                self.send_phone({"t": "cam", "state": self.cam_state})
 
     # ---------- photos, chatbox ----------
     def chatbox(self, text: str) -> None:
         # [text, send now (skip keyboard), play notification sound]
         self.vrc.send_message("/chatbox/input", [text, True, False])
 
-    def capture(self, delay: int, chat: bool) -> None:
+    def capture(self, delay: int, chat: bool, burst: int = 1) -> None:
         for n in range(delay, 0, -1):
             if chat:
                 self.chatbox(f"📸 Photo in {n}...")
             time.sleep(1)
-        self.vrc.send_message("/usercamera/Capture", True)
+        for i in range(burst):
+            if i:
+                time.sleep(0.6)  # VRChat needs a moment between photos
+            self.vrc.send_message("/usercamera/Capture", True)
         if chat:
-            self.chatbox("📸 Click!")
+            self.chatbox("📸 Click!" if burst == 1 else f"📸 {burst} photos!")
+
+    def stabilize(self, pose: CameraPose) -> CameraPose:
+        """Optional gimbal-like helpers: keep the horizon level and/or hold the height."""
+        pos, rot = pose.pos, pose.rot
+        if self.level_horizon:
+            ex, ey, _ = q_to_unity_euler(rot)
+            rot = q_from_unity_euler(ex, ey, 0.0)  # Unity's Z euler angle is roll
+        if self.want_height_lock:
+            if self.height_lock is None:
+                self.height_lock = pos[1]
+            pos = (pos[0], self.height_lock, pos[2])
+        return CameraPose(pos, rot)
 
     def chatbox_loop(self) -> None:
         # VRChat clears chatbox text after a while, so repeat it.
@@ -250,6 +325,7 @@ class Helper:
             return self.status("No camera position from VRChat yet. Open the camera and move it a little.")
         self.mapper.calibrate(self.unflip(cam), *self.last_phone_pose)
         self.smoother.reset()
+        self.height_lock = None
         log.info("Calibrated at camera position %s", tuple(round(c, 2) for c in cam.pos))
         self.update_avatar_active()
         self.status("calibrated")
@@ -271,28 +347,79 @@ class Helper:
     # ---------- photo transfer ----------
     def start_photo_server(self) -> None:
         root = self.args.pictures
-        handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(root))
-        handler.log_message = lambda *a, **k: None  # type: ignore[method-assign]
+        allowed = self.photo_paths
+
+        class PhotoHandler(http.server.SimpleHTTPRequestHandler):
+            # Serve only photos taken while the app runs; no folder listings.
+            def do_GET(self):  # noqa: N802
+                if self.path.split("?")[0] not in allowed:
+                    self.send_error(404)
+                    return
+                super().do_GET()
+
+            def do_HEAD(self):  # noqa: N802
+                self.do_GET()
+
+            def list_directory(self, path):
+                self.send_error(404)
+
+            def log_message(self, *a, **k):
+                pass
+
+        handler = functools.partial(PhotoHandler, directory=str(root))
         server = http.server.ThreadingHTTPServer(("0.0.0.0", self.args.http_port), handler)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         threading.Thread(target=self.watch_photos, daemon=True).start()
         log.info("Watching %s for new photos", root)
 
     def watch_photos(self) -> None:
+        """Look for new photos. Only folders changed since the last look are
+        scanned, so a big VRChat photo library doesn't cost CPU."""
         root: Path = self.args.pictures
-        seen = {p for p in root.rglob("*") if p.suffix.lower() in PHOTO_EXTS} if root.exists() else set()
+        started = time.time()
+        last = started
+        seen: set[Path] = set()
         while True:
             time.sleep(1.0)
             if not root.exists():
                 continue
-            for p in root.rglob("*"):
-                if p.suffix.lower() not in PHOTO_EXTS or p in seen:
+            now = time.time()
+            dirs = [root] + [d for d in root.iterdir() if d.is_dir()]
+            for d in dirs:
+                try:
+                    if d.stat().st_mtime < last - 2:
+                        continue
+                    files = list(d.iterdir())
+                except OSError:
                     continue
-                seen.add(p)
-                time.sleep(0.5)  # let VRChat finish writing
-                rel = p.relative_to(root).as_posix()
-                log.info("New photo %s", rel)
-                self.send_phone({"t": "photo", "path": "/" + quote(rel), "port": self.args.http_port})
+                for p in files:
+                    if p.suffix.lower() not in PHOTO_EXTS or p in seen:
+                        continue
+                    try:
+                        if p.stat().st_mtime < started:
+                            continue
+                    except OSError:
+                        continue
+                    seen.add(p)
+                    self.announce_photo(p)
+            last = now
+
+    def announce_photo(self, p: Path) -> None:
+        # Wait until VRChat has finished writing (size stops changing).
+        size = -1
+        for _ in range(20):
+            try:
+                s = p.stat().st_size
+            except OSError:
+                return
+            if s == size and s > 0:
+                break
+            size = s
+            time.sleep(0.25)
+        rel = "/" + quote(p.relative_to(self.args.pictures).as_posix())
+        self.photo_paths.add(rel)
+        log.info("New photo %s", p.name)
+        self.send_phone({"t": "photo", "path": rel, "port": self.args.http_port})
 
     def start_background(self) -> None:
         self.start_osc_listener()
@@ -372,6 +499,7 @@ def main() -> None:
                     help="How to make the video vertical when the phone is in portrait")
     ap.add_argument("--verbose", action="store_true")
     args = ap.parse_args()
+    args.vrc_port_set = any(a.startswith("--vrc-port") for a in sys.argv[1:])
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s: %(message)s", datefmt="%H:%M:%S")
     logging.getLogger("aioice").setLevel(logging.WARNING)
@@ -381,6 +509,8 @@ def main() -> None:
     helper.start_background()
     log.info("This PC's IP (if the phone doesn't find it automatically): %s", local_ip())
     _zc = advertise(args)  # keep a reference so it stays registered
+    from .vrc_query import VRChatQuery
+    VRChatQuery(helper.on_query_values, helper.set_vrc_port).start()
 
     if args.video == "off":
         threading.Event().wait()

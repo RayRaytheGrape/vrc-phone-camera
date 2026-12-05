@@ -24,7 +24,10 @@ The PC app does camera control and video streaming in one program. OBS and Media
 - VR mode: three big zones (hold left = calibrate, tap middle = photo, right = record/replay) with distinct haptics
 - Pinch to zoom (like the iPhone camera), brightness, blur, focus distance, grid, level indicator
 - Movement scale: tiny 0.1×, 1×, 3×, giant 10×
-- Steadiness (smoothing) slider
+- Steadiness (smoothing) slider, Level horizon (gimbal-style, no roll) and Lock height
+- Burst photos (3 or 5)
+- Reads VRChat's live camera settings (OSCQuery): the phone's sliders show the real zoom/brightness/blur/focus, it follows VRChat's orientation, and warns (with a one-tap fix) if the camera isn't in Stream mode
+- Works next to other OSC apps: if port 9001 is taken it reads the camera through OSCQuery instead
 - Record a camera move with the phone and replay it smoothly
 - Optional "filming" chatbox status and an avatar camera prop with one-click Unity setup ([avatar setup](docs/avatar-setup.md))
 
@@ -59,7 +62,7 @@ python -m vrc_phone_camera
 
 In VRChat: turn OSC on (Action Menu > Options > OSC), open the camera, switch it to **Stream** mode with Spout on, and keep the camera menu open. VRChat only accepts camera OSC while that menu is open.
 
-Only one program can listen on OSC port 9001. Close other OSC apps (face tracking, OSC routers) if the app can't see the camera.
+If another OSC app already uses port 9001, the PC app falls back to reading the camera through VRChat's OSCQuery, so both can run.
 
 ## iPhone app
 

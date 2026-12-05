@@ -22,6 +22,9 @@ struct ContentView: View {
     @AppStorage("selfieZoom") private var selfieZoom = 28.0
     @AppStorage("portrait") private var portrait = false
     @AppStorage("vrVideoOff") private var vrVideoOff = true
+    @AppStorage("burst") private var burst = 1
+    @AppStorage("levelHorizon") private var levelHorizon = false
+    @AppStorage("heightLock") private var heightLock = false
 
     // Camera values (VRChat defaults)
     @State private var zoom = 45.0
@@ -39,6 +42,7 @@ struct ContentView: View {
     @State private var vrMode = false
     @State private var countdown = 0
     @State private var flash = false
+    @State private var lastTouch = Date.distantPast   // when the user last moved a camera control
 
     var body: some View {
         ZStack {
@@ -74,9 +78,12 @@ struct ContentView: View {
             if connected { pushSettings(); haptic(.success) } else { haptic(.warning) }
         }
         .onChange(of: link.photoCount) { _, _ in if vrMode { haptic(.success) } }
+        .onChange(of: link.camRevision) { _, _ in syncFromCamera() }
         .onAppear {
+            guard tracker == nil else { return }  // only set up once
             UIApplication.shared.isIdleTimerDisabled = true  // keep the screen on while filming
             Orientation.set(portrait: portrait)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { Orientation.set(portrait: portrait) }
             link.start(manualHost: pcHost)
             let t = PoseTracker(link: link)
             t.portrait = portrait
@@ -136,6 +143,14 @@ struct ContentView: View {
 
     private var noteView: some View {
         Group {
+            if let mode = link.cameraMode, mode != 0, mode != 2 {
+                // Video only comes through in Stream mode.
+                Button { link.setMode(2) } label: {
+                    Label("Camera isn't in Stream mode. Tap to switch", systemImage: "video.badge.exclamationmark")
+                        .font(.caption)
+                }
+                .buttonStyle(.borderedProminent).tint(.orange)
+            }
             if !link.note.isEmpty {
                 Text(link.note).font(.caption).padding(.horizontal, 10).padding(.vertical, 6)
                     .background(.ultraThinMaterial, in: Capsule())
@@ -170,6 +185,9 @@ struct ContentView: View {
     private var modeButtons: some View {
         HStack(spacing: 8) {
             RoundIcon(system: "timer", label: timerSeconds == 0 ? nil : "\(timerSeconds)", tint: timerSeconds == 0 ? .white : .yellow) { cycleTimer() }
+            RoundIcon(system: "square.stack.3d.up", label: burst == 1 ? nil : "×\(burst)", tint: burst == 1 ? .white : .yellow) {
+                burst = burst == 1 ? 3 : burst == 3 ? 5 : 1
+            }
             RoundIcon(system: "arrow.triangle.2.circlepath.camera", tint: selfie ? .yellow : .white) { toggleSelfie() }
             RoundIcon(system: portrait ? "rectangle.portrait.rotate" : "rectangle.landscape.rotate") { togglePortrait() }
             RoundIcon(system: tracking ? "location.fill" : "location.slash", tint: tracking ? .white : .orange) {
@@ -215,6 +233,14 @@ struct ContentView: View {
             slider("Background blur", $aperture, 1.4...32, "f/%.1f", reversed: true) { link.set("Aperture", $0) }
             slider("Focus distance", $focus, 0...10, "%.1f m") { link.set("FocalDistance", $0) }
             slider("Steadiness", $smoothing, 0...1, "%.0f%%", scaleLabel: 100) { link.setSmoothing($0) }
+            HStack {
+                Toggle("Level horizon", isOn: $levelHorizon)
+                    .onChange(of: levelHorizon) { _, v in link.setLevelHorizon(v) }
+                Toggle("Lock height", isOn: $heightLock)
+                    .onChange(of: heightLock) { _, v in link.setHeightLock(v) }
+            }
+            .font(.caption2)
+            .toggleStyle(.button)
             Picker("Move scale", selection: $scale) {
                 Text("Tiny").tag(0.1)
                 Text("1×").tag(1.0)
@@ -244,7 +270,11 @@ struct ContentView: View {
                 Text(String(format: format, value.wrappedValue * scaleLabel)).monospacedDigit()
             }
             .font(.caption2)
-            Slider(value: shown, in: range).onChange(of: value.wrappedValue) { _, v in send(v) }
+            Slider(value: shown, in: range) { editing in if editing { lastTouch = Date() } }
+                .onChange(of: value.wrappedValue) { _, v in
+                    // Values coming from VRChat shouldn't be echoed back.
+                    if Date().timeIntervalSince(lastTouch) < 1.5 { lastTouch = Date(); send(v) }
+                }
         }
     }
 
@@ -253,6 +283,7 @@ struct ContentView: View {
     private var pinchToZoom: some Gesture {
         MagnifyGesture()
             .onChanged { g in
+                lastTouch = Date()
                 let m = max(g.magnification, 0.01)
                 let start = pinchStartZoom ?? zoom
                 let raw = start * m
@@ -276,7 +307,7 @@ struct ContentView: View {
     private var statusBadge: some View {
         let (text, color): (String, Color) =
             !link.connected ? (link.host.isEmpty ? "Looking for your PC…" : "Connecting…", .red)
-            : !link.vrchatSeen ? ("Open the VRChat camera", .orange)
+            : (!link.vrchatSeen || link.cameraMode == 0) ? ("Open the VRChat camera", .orange)
             : !link.calibrated ? ("Tap Calibrate", .yellow)
             : link.playing ? ("Playing move", .blue)
             : link.recording ? ("Recording move", .red)
@@ -299,6 +330,29 @@ struct ContentView: View {
         link.setChatboxStatus(chatboxStatus)
         link.setSelfie(selfie)
         link.setLandscape(!portrait)
+        link.setLevelHorizon(levelHorizon)
+        link.setHeightLock(heightLock)
+    }
+
+    /// Show VRChat's real camera values on the phone's controls, unless the
+    /// user is adjusting them right now.
+    private func syncFromCamera() {
+        guard Date().timeIntervalSince(lastTouch) > 1.5 else { return }
+        func num(_ key: String) -> Double? {
+            if let d = link.cam[key] as? Double { return d }
+            if let i = link.cam[key] as? Int { return Double(i) }
+            return nil
+        }
+        if let z = num("Zoom") { zoom = z; sentZoom = z }
+        if let e = num("Exposure") { exposure = e }
+        if let a = num("Aperture") { aperture = a }
+        if let f = num("FocalDistance") { focus = f }
+        // Follow VRChat's orientation if it was changed in game.
+        if let landscape = link.cam["OrientationIsLandscape"] as? Bool, landscape == portrait {
+            portrait = !landscape
+            tracker?.portrait = portrait
+            Orientation.set(portrait: portrait)
+        }
     }
 
     private func calibrate() {
@@ -337,7 +391,7 @@ struct ContentView: View {
     private func shoot() {
         guard countdown == 0 else { return }
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-        link.capture(delay: timerSeconds, chatbox: chatbox)
+        link.capture(delay: timerSeconds, chatbox: chatbox, burst: burst)
         guard timerSeconds > 0 else { return blink() }
         countdown = timerSeconds
         Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { t in

@@ -21,6 +21,10 @@ final class HelperLink: ObservableObject {
     /// The PC's address in use (typed in, or found automatically).
     @Published var host = ""
     @Published var foundPCName = ""
+    /// Live VRChat camera settings (Mode, Zoom, Exposure, ...), as the PC reads them.
+    @Published var cam: [String: Any] = [:]
+    @Published var camRevision = 0
+    var cameraMode: Int? { cam["Mode"] as? Int }
 
     private var conn: NWConnection?
     private var browser: NWBrowser?
@@ -116,9 +120,12 @@ final class HelperLink: ObservableObject {
     }
 
     func calibrate() { send(["t": "calibrate"]) }
-    func capture(delay: Int = 0, chatbox: Bool = false) {
-        send(["t": "capture", "delay": delay, "chatbox": chatbox])
+    func capture(delay: Int = 0, chatbox: Bool = false, burst: Int = 1) {
+        send(["t": "capture", "delay": delay, "chatbox": chatbox, "burst": burst])
     }
+    func setLevelHorizon(_ on: Bool) { send(["t": "level", "v": on]) }
+    func setHeightLock(_ on: Bool) { send(["t": "height_lock", "v": on]) }
+    func setMode(_ mode: Int) { send(["t": "mode", "v": mode]) }
     func setZoom(_ v: Double) { send(["t": "zoom", "v": v]) }
     func setTracking(_ on: Bool) { send(["t": "tracking", "v": on]) }
     func set(_ key: String, _ v: Double) { send(["t": "set", "key": key, "v": v]) }
@@ -163,6 +170,11 @@ final class HelperLink: ObservableObject {
             playing = msg["playing"] as? Bool ?? false
             clipSeconds = msg["clip"] as? Double ?? 0
             if let n = msg["note"] as? String, !n.isEmpty { show(n) }
+        case "cam":
+            if let state = msg["state"] as? [String: Any] {
+                cam.merge(state) { _, new in new }
+                camRevision += 1
+            }
         case "photo":
             if let path = msg["path"] as? String, let port = msg["port"] as? Int {
                 Task { await self.downloadPhoto(path: path, port: port) }
