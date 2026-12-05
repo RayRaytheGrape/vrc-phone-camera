@@ -8,7 +8,17 @@ When the phone camera is calibrated and tracking, the PC app sets one avatar par
 
 Use it to show a camera or phone model in your avatar's hand, with a small red recording light. Others will see it. Avatars without this parameter just ignore it, so nothing breaks.
 
-## Steps in Unity (VRChat Avatars SDK 3.x)
+## One-click setup (recommended)
+
+1. Copy the `unity/VRCPhoneCamera` folder from this repo into your avatar project's `Assets` folder (it contains an `Editor` script).
+2. In Unity, select your avatar in the Hierarchy.
+3. Menu: **Tools > VRC Phone Camera > Set Up Selected Avatar**.
+4. A simple phone prop with a red recording light appears in the right hand (hidden by default). Move/rotate it so it sits right, or swap in your own model named `PhoneCam`.
+5. Upload, then in VRChat: Action Menu > Options > OSC > **Reset Config**.
+
+It adds one synced Bool parameter (1 bit of your 256), one FX layer and a few small assets in `Assets/VRCPhoneCamera/Generated/`. Ctrl+Z undoes it.
+
+## Manual steps (if you'd rather do it yourself)
 
 1. **Add the prop**
    - Drag a camera or phone model into your avatar under the right hand bone (`Armature > ... > Hand.R`). Position and rotate it so it sits in the palm.

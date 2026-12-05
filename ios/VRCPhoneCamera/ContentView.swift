@@ -7,9 +7,9 @@ struct ContentView: View {
     @State private var tracker: PoseTracker?
 
     // Saved settings
-    @AppStorage("pcHost") private var pcHost = ""
+    @AppStorage("pcHost") private var pcHost = ""          // empty = find the PC automatically
     @AppStorage("streamPath") private var streamPath = "vrc"
-    @AppStorage("showStats") private var showStats = true
+    @AppStorage("showStats") private var showStats = false
     @AppStorage("volumeFallback") private var volumeFallback = false
     @AppStorage("chatbox") private var chatbox = true
     @AppStorage("chatboxStatus") private var chatboxStatus = false
@@ -18,12 +18,16 @@ struct ContentView: View {
     @AppStorage("showLevel") private var showLevel = true
     @AppStorage("smoothing") private var smoothing = 0.3
     @AppStorage("scale") private var scale = 1.0
+    @AppStorage("selfie") private var selfie = false
+    @AppStorage("selfieZoom") private var selfieZoom = 28.0
+    @AppStorage("portrait") private var portrait = false
+    @AppStorage("vrVideoOff") private var vrVideoOff = true
 
     // Camera values (VRChat defaults)
     @State private var zoom = 45.0
+    @State private var zoomBeforeSelfie = 45.0
     @State private var sentZoom = 45.0
     @State private var pinchStartZoom: Double?
-    @AppStorage("selfie") private var selfie = false
     @State private var exposure = 0.0
     @State private var aperture = 15.0
     @State private var focus = 1.5
@@ -31,37 +35,51 @@ struct ContentView: View {
     @State private var tracking = true
     @State private var showSettings = false
     @State private var showControls = false
+    @State private var showPhoto = false
+    @State private var vrMode = false
     @State private var countdown = 0
+    @State private var flash = false
 
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            StreamView(host: pcHost, path: streamPath, showStats: showStats)
-                .ignoresSafeArea()
-                .gesture(pinchToZoom)
-            if showGrid { GridOverlay().allowsHitTesting(false).ignoresSafeArea() }
-            if showLevel { LevelIndicator(roll: link.roll).allowsHitTesting(false) }
+            if !(vrMode && vrVideoOff) {
+                StreamView(host: link.host, path: streamPath, showStats: showStats, mirrored: selfie)
+                    .ignoresSafeArea()
+                    .gesture(pinchToZoom)
+            }
+            if showGrid && !vrMode { GridOverlay().allowsHitTesting(false).ignoresSafeArea() }
+            if showLevel && !vrMode { LevelIndicator(roll: link.roll).allowsHitTesting(false) }
             if volumeFallback { HiddenVolumeView(shutter: volumeShutter).frame(width: 1, height: 1) }
             if countdown > 0 {
-                Text("\(countdown)").font(.system(size: 120, weight: .bold)).foregroundStyle(.white.opacity(0.8))
-                    .allowsHitTesting(false)
+                Text("\(countdown)").font(.system(size: 120, weight: .bold, design: .rounded))
+                    .foregroundStyle(.white.opacity(0.85)).shadow(radius: 8).allowsHitTesting(false)
             }
+            Color.white.opacity(flash ? 0.6 : 0).ignoresSafeArea().allowsHitTesting(false)
 
-            HStack(alignment: .top) {
-                leftColumn
-                Spacer()
-                rightColumn
+            if vrMode {
+                VRModeView(link: link, onCalibrate: calibrate, onShoot: shoot, onExit: { vrMode = false })
+            } else if portrait {
+                portraitLayout
+            } else {
+                landscapeLayout
             }
-            .padding()
-            .foregroundStyle(.white)
         }
+        .foregroundStyle(.white)
         .sheet(isPresented: $showSettings) { settings }
+        .fullScreenCover(isPresented: $showPhoto) { PhotoViewer(image: link.lastPhoto) }
         .modifier(CameraButtonShutter(enabled: !volumeFallback) { shoot() })
         .onChange(of: volumeFallback) { _, on in on ? volumeShutter.start() : volumeShutter.stop() }
-        .onChange(of: link.connected) { _, connected in if connected { pushSettings() } }
+        .onChange(of: link.connected) { _, connected in
+            if connected { pushSettings(); haptic(.success) } else { haptic(.warning) }
+        }
+        .onChange(of: link.photoCount) { _, _ in if vrMode { haptic(.success) } }
         .onAppear {
-            if pcHost.isEmpty { showSettings = true } else { link.connect(to: pcHost) }
+            UIApplication.shared.isIdleTimerDisabled = true  // keep the screen on while filming
+            Orientation.set(portrait: portrait)
+            link.start(manualHost: pcHost)
             let t = PoseTracker(link: link)
+            t.portrait = portrait
             t.start()
             tracker = t
             volumeShutter.onPress = { shoot() }
@@ -69,111 +87,169 @@ struct ContentView: View {
         }
     }
 
-    // MARK: - Layout
+    // MARK: - Layouts
 
-    private var leftColumn: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            statusBadge
-            if !link.note.isEmpty {
-                Text(link.note).font(.caption).padding(6).background(.black.opacity(0.5))
-                    .clipShape(RoundedRectangle(cornerRadius: 6))
+    private var landscapeLayout: some View {
+        HStack(alignment: .top) {
+            VStack(alignment: .leading, spacing: 8) {
+                statusBadge
+                noteView
+                Spacer()
+                if showControls { controlsPanel.transition(.move(edge: .leading).combined(with: .opacity)) }
+                toolButtons
             }
             Spacer()
-            if showControls { controlsPanel.transition(.move(edge: .leading).combined(with: .opacity)) }
-            HStack {
-                Button { showSettings = true } label: { Image(systemName: "gearshape.fill") }
-                Button { withAnimation { showControls.toggle() } } label: {
-                    Image(systemName: showControls ? "xmark" : "slider.horizontal.3")
-                }
-                Button { showGrid.toggle() } label: { Image(systemName: showGrid ? "grid.circle.fill" : "grid.circle") }
+            VStack(spacing: 14) {
+                Button("Calibrate", action: calibrate).buttonStyle(.borderedProminent).tint(.white.opacity(0.25))
+                shutterButton
+                modeButtons
+                moveButtons
+                thumbnail
             }
-            .buttonStyle(.bordered)
+        }
+        .padding()
+    }
+
+    private var portraitLayout: some View {
+        VStack(spacing: 10) {
+            HStack {
+                statusBadge
+                Spacer()
+                Button("Calibrate", action: calibrate).buttonStyle(.borderedProminent).tint(.white.opacity(0.25))
+            }
+            noteView
+            Spacer()
+            if showControls { controlsPanel.transition(.move(edge: .bottom).combined(with: .opacity)) }
+            HStack { modeButtons; Spacer(); moveButtons }
+            HStack(alignment: .center) {
+                thumbnail.frame(width: 60)
+                Spacer()
+                shutterButton
+                Spacer()
+                toolButtons.frame(width: 60)
+            }
+        }
+        .padding()
+    }
+
+    // MARK: - Pieces
+
+    private var noteView: some View {
+        Group {
+            if !link.note.isEmpty {
+                Text(link.note).font(.caption).padding(.horizontal, 10).padding(.vertical, 6)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .transition(.opacity)
+            }
+        }
+        .animation(.easeInOut, value: link.note)
+    }
+
+    private var shutterButton: some View {
+        Button(action: shoot) {
+            ZStack {
+                Circle().stroke(.white, lineWidth: 4).frame(width: 74, height: 74)
+                Circle().fill(link.recording ? Color.red : Color.white).frame(width: 60, height: 60)
+                if timerSeconds > 0 {
+                    Text("\(timerSeconds)s").font(.caption.bold()).foregroundStyle(.black)
+                }
+            }
+        }
+        .buttonStyle(PressScale())
+    }
+
+    private var toolButtons: some View {
+        let layout = portrait ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
+        return layout {
+            RoundIcon(system: "gearshape.fill") { showSettings = true }
+            RoundIcon(system: showControls ? "xmark" : "slider.horizontal.3") { withAnimation { showControls.toggle() } }
+            RoundIcon(system: "visionpro") { vrMode = true }
         }
     }
 
-    private var rightColumn: some View {
-        VStack(spacing: 12) {
-            Button("Calibrate") { link.calibrate() }.buttonStyle(.borderedProminent)
-            Button { shoot() } label: {
-                Circle().fill(.white).frame(width: 64, height: 64)
-                    .overlay(Circle().stroke(.black.opacity(0.3), lineWidth: 3).padding(4))
-                    .overlay(timerSeconds > 0 ? Text("\(timerSeconds)s").font(.caption.bold()).foregroundStyle(.black) : nil)
+    private var modeButtons: some View {
+        HStack(spacing: 8) {
+            RoundIcon(system: "timer", label: timerSeconds == 0 ? nil : "\(timerSeconds)", tint: timerSeconds == 0 ? .white : .yellow) { cycleTimer() }
+            RoundIcon(system: "arrow.triangle.2.circlepath.camera", tint: selfie ? .yellow : .white) { toggleSelfie() }
+            RoundIcon(system: portrait ? "rectangle.portrait.rotate" : "rectangle.landscape.rotate") { togglePortrait() }
+            RoundIcon(system: tracking ? "location.fill" : "location.slash", tint: tracking ? .white : .orange) {
+                tracking.toggle()
+                link.setTracking(tracking)
             }
-            HStack {
-                Button { cycleTimer() } label: {
-                    Label(timerSeconds == 0 ? "Off" : "\(timerSeconds)s", systemImage: "timer")
-                }
-                Button {
-                    tracking.toggle()
-                    link.setTracking(tracking)
-                } label: { Image(systemName: tracking ? "location.fill" : "location.slash") }
-                Button {
-                    selfie.toggle()
-                    link.setSelfie(selfie)
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                } label: {
-                    Image(systemName: "arrow.triangle.2.circlepath.camera")
-                        .foregroundStyle(selfie ? .yellow : .white)
-                }
-            }
-            .buttonStyle(.bordered).font(.caption)
-            moveButtons
-            Text("Zoom \(Int(zoom))").font(.caption2)
         }
     }
 
     /// Record a move with the phone, then replay it smoothly from the PC.
     private var moveButtons: some View {
-        HStack {
-            Button { link.rec(link.recording ? "stop" : "start") } label: {
-                Image(systemName: link.recording ? "stop.circle.fill" : "record.circle")
-                    .foregroundStyle(link.recording ? .red : .white)
+        HStack(spacing: 8) {
+            RoundIcon(system: link.recording ? "stop.fill" : "record.circle", tint: link.recording ? .red : .white) {
+                link.rec(link.recording ? "stop" : "start")
             }
-            Button { link.rec(link.playing ? "stop_play" : "play") } label: {
-                Image(systemName: link.playing ? "stop.fill" : "play.fill")
+            RoundIcon(system: link.playing ? "stop.fill" : "play.fill",
+                      label: link.clipSeconds > 0 ? String(format: "%.0fs", link.clipSeconds) : nil) {
+                link.rec(link.playing ? "stop_play" : "play")
             }
-            .disabled(link.clipSeconds == 0 && !link.playing)
-            if link.clipSeconds > 0 { Text(String(format: "%.1fs", link.clipSeconds)).font(.caption2) }
+            .opacity(link.clipSeconds == 0 && !link.playing ? 0.4 : 1)
         }
-        .buttonStyle(.bordered)
+    }
+
+    private var thumbnail: some View {
+        Button { if link.lastPhoto != nil { showPhoto = true } } label: {
+            Group {
+                if let img = link.lastPhoto {
+                    Image(uiImage: img).resizable().scaledToFill()
+                } else {
+                    Color.white.opacity(0.15)
+                }
+            }
+            .frame(width: 48, height: 48)
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(.white.opacity(0.6), lineWidth: 1))
+        }
     }
 
     private var controlsPanel: some View {
         VStack(alignment: .leading, spacing: 6) {
-            slider("Brightness", $exposure, -10...4) { link.set("Exposure", $0) }
-            slider("Blur (lower = more)", $aperture, 1.4...32) { link.set("Aperture", $0) }
-            slider("Focus distance", $focus, 0...10) { link.set("FocalDistance", $0) }
-            slider("Zoom", $zoom, 20...150) { sendZoom($0) }
-            slider("Steadiness", $smoothing, 0...1) { link.setSmoothing($0) }
-            HStack {
-                Text("Move scale").font(.caption2)
-                Picker("Scale", selection: $scale) {
-                    Text("Tiny 0.1×").tag(0.1)
-                    Text("1×").tag(1.0)
-                    Text("3×").tag(3.0)
-                    Text("Giant 10×").tag(10.0)
-                }
-                .pickerStyle(.segmented)
-                .onChange(of: scale) { _, v in link.setScale(v) }
+            slider("Zoom", $zoom, 20...150, "%.0f") { sendZoom($0) }
+            slider("Brightness", $exposure, -10...4, "%.1f") { link.set("Exposure", $0) }
+            slider("Background blur", $aperture, 1.4...32, "f/%.1f", reversed: true) { link.set("Aperture", $0) }
+            slider("Focus distance", $focus, 0...10, "%.1f m") { link.set("FocalDistance", $0) }
+            slider("Steadiness", $smoothing, 0...1, "%.0f%%", scaleLabel: 100) { link.setSmoothing($0) }
+            Picker("Move scale", selection: $scale) {
+                Text("Tiny").tag(0.1)
+                Text("1×").tag(1.0)
+                Text("3×").tag(3.0)
+                Text("Giant").tag(10.0)
             }
+            .pickerStyle(.segmented)
+            .onChange(of: scale) { _, v in link.setScale(v) }
         }
-        .padding(8)
+        .padding(10)
         .frame(width: 300)
-        .background(.black.opacity(0.55))
-        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
     }
 
-    private func slider(_ title: String, _ value: Binding<Double>, _ range: ClosedRange<Double>,
+    /// A labelled slider. `reversed` flips the direction (for blur: more blur = lower f-number).
+    private func slider(_ title: String, _ value: Binding<Double>, _ range: ClosedRange<Double>, _ format: String,
+                        reversed: Bool = false, scaleLabel: Double = 1,
                         send: @escaping (Double) -> Void) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text("\(title): \(String(format: "%.1f", value.wrappedValue))").font(.caption2)
-            Slider(value: value, in: range).onChange(of: value.wrappedValue) { _, v in send(v) }
+        let shown = reversed
+            ? Binding(get: { range.upperBound + range.lowerBound - value.wrappedValue },
+                      set: { value.wrappedValue = range.upperBound + range.lowerBound - $0 })
+            : value
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text(title)
+                Spacer()
+                Text(String(format: format, value.wrappedValue * scaleLabel)).monospacedDigit()
+            }
+            .font(.caption2)
+            Slider(value: shown, in: range).onChange(of: value.wrappedValue) { _, v in send(v) }
         }
     }
 
     /// Pinch out to zoom in, like the iPhone camera (higher VRChat zoom = closer).
-    /// At the limits we move the starting point along with the fingers, so
-    /// reversing the pinch responds right away instead of after a dead zone.
+    /// At the limits the starting point follows the fingers, so reversing responds at once.
     private var pinchToZoom: some Gesture {
         MagnifyGesture()
             .onChanged { g in
@@ -181,7 +257,7 @@ struct ContentView: View {
                 let start = pinchStartZoom ?? zoom
                 let raw = start * m
                 let clamped = min(150, max(20, raw))
-                if raw != clamped { pinchStartZoom = clamped / m } else { pinchStartZoom = start }
+                pinchStartZoom = raw != clamped ? clamped / m : start
                 if clamped != zoom { zoom = clamped }
                 sendZoom(clamped)
             }
@@ -194,20 +270,25 @@ struct ContentView: View {
         guard abs(v - sentZoom) >= 0.25 || (v != sentZoom && (v == 20 || v == 150)) else { return }
         sentZoom = v
         link.setZoom(v)
+        if selfie { selfieZoom = v }
     }
 
     private var statusBadge: some View {
         let (text, color): (String, Color) =
-            !link.connected ? ("Not connected", .red)
-            : !link.vrchatSeen ? ("Waiting for VRChat camera", .orange)
+            !link.connected ? (link.host.isEmpty ? "Looking for your PC…" : "Connecting…", .red)
+            : !link.vrchatSeen ? ("Open the VRChat camera", .orange)
             : !link.calibrated ? ("Tap Calibrate", .yellow)
             : link.playing ? ("Playing move", .blue)
             : link.recording ? ("Recording move", .red)
-            : selfie ? ("Live · selfie", .green)
             : ("Live", .green)
-        return Label(text, systemImage: "circle.fill")
-            .font(.caption).foregroundStyle(color)
-            .padding(6).background(.black.opacity(0.5)).clipShape(RoundedRectangle(cornerRadius: 6))
+        return HStack(spacing: 6) {
+            Circle().fill(color).frame(width: 8, height: 8)
+            Text(text)
+            if selfie && link.calibrated { Text("· Selfie").foregroundStyle(.yellow) }
+        }
+        .font(.caption.weight(.semibold))
+        .padding(.horizontal, 10).padding(.vertical, 6)
+        .background(.ultraThinMaterial, in: Capsule())
     }
 
     // MARK: - Actions
@@ -217,11 +298,38 @@ struct ContentView: View {
         link.setScale(scale)
         link.setChatboxStatus(chatboxStatus)
         link.setSelfie(selfie)
+        link.setLandscape(!portrait)
+    }
+
+    private func calibrate() {
+        link.calibrate()
+        haptic(.success)
     }
 
     private func cycleTimer() {
         let options = [0, 3, 5, 10]
         timerSeconds = options[((options.firstIndex(of: timerSeconds) ?? 0) + 1) % options.count]
+    }
+
+    /// Like the iPhone front camera: turn around, mirror the preview, and go a bit wider.
+    private func toggleSelfie() {
+        selfie.toggle()
+        link.setSelfie(selfie)
+        if selfie {
+            zoomBeforeSelfie = zoom
+            zoom = selfieZoom
+        } else {
+            zoom = zoomBeforeSelfie
+        }
+        sendZoom(zoom)
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    }
+
+    private func togglePortrait() {
+        portrait.toggle()
+        tracker?.portrait = portrait
+        Orientation.set(portrait: portrait)
+        link.setLandscape(!portrait)
     }
 
     /// Takes a photo now, or after the timer. The PC app runs the countdown so
@@ -230,13 +338,23 @@ struct ContentView: View {
         guard countdown == 0 else { return }
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         link.capture(delay: timerSeconds, chatbox: chatbox)
-        guard timerSeconds > 0 else { return }
+        guard timerSeconds > 0 else { return blink() }
         countdown = timerSeconds
         Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { t in
             countdown -= 1
             UIImpactFeedbackGenerator(style: countdown == 0 ? .heavy : .light).impactOccurred()
-            if countdown <= 0 { t.invalidate() }
+            if countdown <= 0 { t.invalidate(); blink() }
         }
+    }
+
+    /// Quick white blink on screen when the photo is taken.
+    private func blink() {
+        withAnimation(.easeOut(duration: 0.05)) { flash = true }
+        withAnimation(.easeIn(duration: 0.25).delay(0.08)) { flash = false }
+    }
+
+    private func haptic(_ type: UINotificationFeedbackGenerator.FeedbackType) {
+        UINotificationFeedbackGenerator().notificationOccurred(type)
     }
 
     // MARK: - Settings
@@ -244,44 +362,109 @@ struct ContentView: View {
     private var settings: some View {
         NavigationStack {
             Form {
-                Section("PC") {
-                    TextField("PC IP address, e.g. 192.168.1.20", text: $pcHost)
+                Section {
+                    TextField("Automatic", text: $pcHost)
                         .keyboardType(.numbersAndPunctuation).autocorrectionDisabled().textInputAutocapitalization(.never)
-                    TextField("Stream name", text: $streamPath)
-                        .autocorrectionDisabled().textInputAutocapitalization(.never)
+                    if pcHost.isEmpty {
+                        Text(link.foundPCName.isEmpty ? "Searching the network for the PC app…" : "Found: \(link.foundPCName)")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                } header: { Text("PC address") } footer: {
+                    Text("Leave empty to find the PC automatically. Type its IP if that doesn't work.")
                 }
                 Section("In game") {
                     Toggle("Photo countdown in chatbox", isOn: $chatbox)
                     Toggle("Show \"filming\" in chatbox", isOn: $chatboxStatus)
                         .onChange(of: chatboxStatus) { _, v in link.setChatboxStatus(v) }
                 }
-                Section("Shutter") {
+                Section {
                     Toggle("Volume buttons: compatibility mode", isOn: $volumeFallback)
-                    Text("Volume buttons take photos. If they change the volume instead, turn on compatibility mode.")
-                        .font(.footnote).foregroundStyle(.secondary)
+                } header: { Text("Shutter") } footer: {
+                    Text("Volume buttons take photos. If they change the volume instead, turn this on.")
+                }
+                Section("VR mode") {
+                    Toggle("Turn off video in VR mode (saves battery)", isOn: $vrVideoOff)
                 }
                 Section("Screen") {
                     Toggle("Level indicator", isOn: $showLevel)
                     Toggle("Grid", isOn: $showGrid)
                     Toggle("Show delay readout", isOn: $showStats)
                 }
-                Section {
-                    Text("Run the PC app, keep the VRChat camera open, then tap Calibrate while holding the phone where you want the camera to start.")
-                        .font(.footnote)
+                Section("Advanced") {
+                    TextField("Stream name", text: $streamPath)
+                        .autocorrectionDisabled().textInputAutocapitalization(.never)
                 }
             }
             .navigationTitle("Settings")
             .toolbar {
                 Button("Done") {
                     showSettings = false
-                    link.connect(to: pcHost)
+                    link.start(manualHost: pcHost)
                 }
             }
         }
     }
 }
 
-// MARK: - Overlays
+// MARK: - Small views
+
+struct RoundIcon: View {
+    let system: String
+    var label: String? = nil
+    var tint: Color = .white
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            ZStack(alignment: .bottomTrailing) {
+                Image(systemName: system)
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(tint)
+                    .frame(width: 42, height: 42)
+                    .background(.ultraThinMaterial, in: Circle())
+                if let label {
+                    Text(label).font(.system(size: 9, weight: .bold)).padding(2)
+                        .background(.black.opacity(0.6), in: Capsule()).offset(x: 2, y: 2)
+                }
+            }
+        }
+        .buttonStyle(PressScale())
+    }
+}
+
+struct PressScale: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.9 : 1)
+            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+    }
+}
+
+struct PhotoViewer: View {
+    let image: UIImage?
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        ZStack(alignment: .topTrailing) {
+            Color.black.ignoresSafeArea()
+            if let image {
+                Image(uiImage: image).resizable().scaledToFit().ignoresSafeArea()
+            }
+            HStack {
+                if let image {
+                    ShareLink(item: Image(uiImage: image), preview: SharePreview("VRChat photo", image: Image(uiImage: image))) {
+                        Image(systemName: "square.and.arrow.up")
+                    }
+                }
+                Button { dismiss() } label: { Image(systemName: "xmark") }
+            }
+            .font(.title3)
+            .buttonStyle(.bordered)
+            .padding()
+        }
+        .foregroundStyle(.white)
+    }
+}
 
 struct GridOverlay: View {
     var body: some View {

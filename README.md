@@ -18,12 +18,15 @@ The PC app does camera control and video streaming in one program. OBS and Media
 - Live low-delay view on the phone, with a delay readout
 - Shutter button, volume buttons, photo timer with a chatbox countdown, haptics
 - Photos copied to the phone's Photos
-- Selfie button (turns the camera around to face you)
+- iPhone-style selfie: camera turns to face you, mirrored preview, wider view
+- Portrait or landscape photos (rotate button)
+- Finds the PC automatically, reconnects, keeps the screen on
+- VR mode: three big zones (hold left = calibrate, tap middle = photo, right = record/replay) with distinct haptics
 - Pinch to zoom (like the iPhone camera), brightness, blur, focus distance, grid, level indicator
 - Movement scale: tiny 0.1×, 1×, 3×, giant 10×
 - Steadiness (smoothing) slider
 - Record a camera move with the phone and replay it smoothly
-- Optional "filming" chatbox status and an avatar camera prop ([avatar setup](docs/avatar-setup.md))
+- Optional "filming" chatbox status and an avatar camera prop with one-click Unity setup ([avatar setup](docs/avatar-setup.md))
 
 ## PC app (Windows)
 
@@ -31,7 +34,7 @@ The PC app does camera control and video streaming in one program. OBS and Media
 
 1. Open the repo's **Actions** tab > **Build Windows app** > latest run > download **VRCPhoneCamera-windows** and unzip it.
 2. Double-click `VRCPhoneCamera.exe`. If Windows Firewall asks, allow it on **Private networks**.
-3. It prints the IP address to type into the phone app.
+3. The phone app finds it automatically. If not, type the IP it prints into the app's settings.
 
 ### Or run from source
 
@@ -45,7 +48,7 @@ python -m vrc_phone_camera
 
 | Option | What it does |
 |---|---|
-| `--video-size 1920x1080` | Stream resolution (default 1280x720; `source` = VRChat's size) |
+| `--video-size 720p` | Stream size: `auto` (default: 1080p with an NVIDIA/AMD/Intel encoder, 720p on CPU), `1080p`, `720p`, `540p`, `source` |
 | `--fps 30` | Lower frame rate if the PC struggles |
 | `--encoder libx264` | Force an encoder. Default tries NVIDIA, AMD, Intel, then CPU |
 | `--flip-video` | If the picture is upside down |
@@ -79,7 +82,7 @@ cd ios && xcodegen && open VRCPhoneCamera.xcodeproj
 ## Using it
 
 1. Start the PC app. Open the VRChat camera in Stream mode and keep its menu open.
-2. Open the phone app, enter the PC's IP, tap Done.
+2. Open the phone app. It finds the PC by itself (or type the IP in Settings).
 3. Hold the phone sideways (volume buttons up) and tap **Calibrate**. The camera now follows the phone.
 4. Shutter or volume buttons take photos. The timer button cycles off/3/5/10 s.
 5. The sliders button opens brightness, blur, focus, zoom, steadiness and movement scale.

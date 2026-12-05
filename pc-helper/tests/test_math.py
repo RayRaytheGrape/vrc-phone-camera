@@ -97,3 +97,11 @@ def test_selfie_turn_faces_back():
     b = q_rotate(q_mul(rot, TURN_AROUND), (0, 0, 1))
     assert close(b, tuple(-c for c in f))
     assert close(q_rotate(q_mul(rot, TURN_AROUND), (0, 1, 0)), q_rotate(rot, (0, 1, 0)))  # stays upright
+
+
+def test_fit_size():
+    from vrc_phone_camera.streamer import fit_size
+    assert fit_size(1920, 1080, (1280, 720)) == (1280, 720)
+    assert fit_size(1080, 1920, (1280, 720)) == (720, 1280)  # portrait keeps its shape
+    assert fit_size(1280, 720, (1920, 1080)) == (1280, 720)  # no upscaling
+    assert fit_size(2000, 1001, None) == (2000, 1000)        # even sizes

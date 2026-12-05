@@ -30,7 +30,7 @@ jobs:
         working-directory: pc-helper
         run: >
           pyinstaller --onefile --console --name VRCPhoneCamera
-          --collect-all aiortc --collect-all av --collect-all SpoutGL --collect-submodules aioice
+          --collect-all aiortc --collect-all av --collect-all SpoutGL --collect-submodules aioice --collect-submodules zeroconf
           run_app.py
       - name: Smoke test
         working-directory: pc-helper

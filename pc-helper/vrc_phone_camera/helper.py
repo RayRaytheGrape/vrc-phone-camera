@@ -142,6 +142,10 @@ class Helper:
                 self.chatbox("")
         elif t == "rec":
             self.handle_rec(str(msg.get("v")))
+        elif t == "orientation":
+            self.vrc.send_message("/usercamera/OrientationIsLandscape", bool(msg["landscape"]))
+        elif t == "ping":
+            self.status()
         elif t == "hello":
             log.info("Phone connected from %s", self.phone_addr[0] if self.phone_addr else "?")
             self.status("connected")
@@ -269,6 +273,30 @@ class Helper:
         threading.Thread(target=self.phone_loop, daemon=True).start()
 
 
+def advertise(args: argparse.Namespace):
+    """Announce the app on the local network (Bonjour) so the phone finds it."""
+    try:
+        from zeroconf import ServiceInfo, Zeroconf
+    except ImportError:
+        log.info("zeroconf not installed; the phone will need the IP typed in")
+        return None
+    ip = local_ip()
+    info = ServiceInfo(
+        "_vrcphonecam._udp.local.",
+        f"VRC Phone Camera on {socket.gethostname()}._vrcphonecam._udp.local.",
+        addresses=[socket.inet_aton(ip)],
+        port=args.phone_port,
+        properties={"video": str(args.video_port), "photos": str(args.http_port)},
+    )
+    zc = Zeroconf()
+    try:
+        zc.register_service(info)
+        log.info("Phone app can find this PC automatically")
+    except Exception as e:  # noqa: BLE001 - discovery is a convenience only
+        log.warning("Could not announce on the network (%s); type the IP in the phone app", e)
+    return zc
+
+
 def local_ip() -> str:
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
@@ -280,10 +308,13 @@ def local_ip() -> str:
         s.close()
 
 
-def parse_size(text: str) -> tuple[int, int] | None:
-    if text in ("", "source", "native"):
-        return None
-    w, h = text.lower().split("x")
+def parse_size(text: str) -> tuple[int, int] | None | str:
+    t = text.lower().strip()
+    presets = {"auto": "auto", "source": None, "native": None, "1080p": (1920, 1080),
+               "720p": (1280, 720), "540p": (960, 540), "1440p": (2560, 1440)}
+    if t in presets:
+        return presets[t]
+    w, h = t.split("x")
     return int(w), int(h)
 
 
@@ -302,7 +333,8 @@ def main() -> None:
     ap.add_argument("--video", choices=["spout", "test", "off"], default="spout",
                     help="spout = VRChat camera, test = moving test image, off = use OBS/MediaMTX instead")
     ap.add_argument("--video-port", type=int, default=8889)
-    ap.add_argument("--video-size", default="1280x720", help="e.g. 1920x1080, or 'source'")
+    ap.add_argument("--video-size", default="auto",
+                    help="auto (1080p on a graphics-card encoder, else 720p), 1080p, 720p, 540p, source, or WxH")
     ap.add_argument("--fps", type=int, default=60)
     ap.add_argument("--encoder", default="auto", help="auto, h264_nvenc, h264_amf, h264_qsv, libx264")
     ap.add_argument("--spout-sender", default="", help="Spout sender name (default: the active one)")
@@ -316,7 +348,8 @@ def main() -> None:
 
     helper = Helper(args)
     helper.start_background()
-    log.info("In the phone app, enter this PC's IP: %s", local_ip())
+    log.info("This PC's IP (if the phone doesn't find it automatically): %s", local_ip())
+    _zc = advertise(args)  # keep a reference so it stays registered
 
     if args.video == "off":
         threading.Event().wait()

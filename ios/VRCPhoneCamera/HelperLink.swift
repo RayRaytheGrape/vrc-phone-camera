@@ -4,7 +4,8 @@ import Photos
 import simd
 import UIKit
 
-/// UDP link to the PC helper. Sends JSON messages; receives status and photo notices.
+/// UDP link to the PC app. Finds the PC on the network (Bonjour), sends JSON
+/// messages, and receives status and photo notices.
 @MainActor
 final class HelperLink: ObservableObject {
     @Published var connected = false
@@ -12,15 +13,41 @@ final class HelperLink: ObservableObject {
     @Published var vrchatSeen = false
     @Published var note = ""
     @Published var lastPhoto: UIImage?
+    @Published var photoCount = 0
     @Published var recording = false
     @Published var playing = false
     @Published var clipSeconds = 0.0
     @Published var roll: Double = 0  // degrees, for the level indicator
+    /// The PC's address in use (typed in, or found automatically).
+    @Published var host = ""
+    @Published var foundPCName = ""
 
     private var conn: NWConnection?
-    private var host = ""
+    private var browser: NWBrowser?
+    private var resolver: NWConnection?
+    private var lastStatus = Date.distantPast
+    private var heartbeat: Timer?
+    private var noteClear: Task<Void, Never>?
     private let queue = DispatchQueue(label: "helper-link")
     static let port: UInt16 = 9100
+
+    // MARK: Connecting
+
+    /// Connect to a typed-in address, or search the network when it's empty.
+    func start(manualHost: String) {
+        if manualHost.isEmpty { discover() } else { stopDiscovery(); connect(to: manualHost) }
+        heartbeat?.invalidate()
+        heartbeat = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.tick() }
+        }
+    }
+
+    private func tick() {
+        send(["t": "ping"])
+        if connected && Date().timeIntervalSince(lastStatus) > 5 {
+            connected = false  // PC app closed or Wi-Fi dropped; keep pinging until it's back
+        }
+    }
 
     func connect(to host: String) {
         guard !host.isEmpty else { return }
@@ -38,6 +65,43 @@ final class HelperLink: ObservableObject {
         conn = c
         receive(on: c)
     }
+
+    private func discover() {
+        guard browser == nil else { return }
+        let b = NWBrowser(for: .bonjour(type: "_vrcphonecam._udp", domain: nil), using: .udp)
+        b.browseResultsChangedHandler = { [weak self] results, _ in
+            guard let first = results.first else { return }
+            Task { @MainActor in self?.resolve(first.endpoint) }
+        }
+        b.start(queue: queue)
+        browser = b
+    }
+
+    private func stopDiscovery() {
+        browser?.cancel()
+        browser = nil
+    }
+
+    /// Turn a Bonjour result into a plain IPv4 address, which the video player needs too.
+    private func resolve(_ endpoint: NWEndpoint) {
+        if case let .service(name, _, _, _) = endpoint { foundPCName = name }
+        let params = NWParameters.udp
+        if let ip = params.defaultProtocolStack.internetProtocol as? NWProtocolIP.Options { ip.version = .v4 }
+        let r = NWConnection(to: endpoint, using: params)
+        r.stateUpdateHandler = { [weak self] state in
+            guard case .ready = state, case let .hostPort(host, _)? = r.currentPath?.remoteEndpoint else { return }
+            let text = "\(host)".split(separator: "%").first.map(String.init) ?? "\(host)"
+            r.cancel()
+            Task { @MainActor in
+                guard let self, self.host != text else { return }
+                self.connect(to: text)
+            }
+        }
+        r.start(queue: queue)
+        resolver = r
+    }
+
+    // MARK: Sending
 
     /// Called from the ARKit thread at ~60 Hz, so it skips the main actor.
     nonisolated func sendPose(position p: SIMD3<Float>, rotation q: simd_quatf) {
@@ -62,7 +126,10 @@ final class HelperLink: ObservableObject {
     func setSmoothing(_ v: Double) { send(["t": "smooth", "v": v]) }
     func setChatboxStatus(_ on: Bool) { send(["t": "chatbox_status", "v": on]) }
     func setSelfie(_ on: Bool) { send(["t": "selfie", "v": on]) }
+    func setLandscape(_ on: Bool) { send(["t": "orientation", "landscape": on]) }
     func rec(_ cmd: String) { send(["t": "rec", "v": cmd]) }
+
+    // MARK: Receiving
 
     private func receive(on c: NWConnection) {
         c.receiveMessage { [weak self] data, _, _, error in
@@ -76,16 +143,26 @@ final class HelperLink: ObservableObject {
         }
     }
 
+    func show(_ text: String) {
+        note = text
+        noteClear?.cancel()
+        noteClear = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(4))
+            if !Task.isCancelled { self?.note = "" }
+        }
+    }
+
     private func handle(_ msg: [String: Any]) {
         switch msg["t"] as? String {
         case "status":
             connected = true
+            lastStatus = Date()
             calibrated = msg["calibrated"] as? Bool ?? false
             vrchatSeen = msg["vrchat"] as? Bool ?? false
-            note = msg["note"] as? String ?? ""
             recording = msg["recording"] as? Bool ?? false
             playing = msg["playing"] as? Bool ?? false
             clipSeconds = msg["clip"] as? Double ?? 0
+            if let n = msg["note"] as? String, !n.isEmpty { show(n) }
         case "photo":
             if let path = msg["path"] as? String, let port = msg["port"] as? Int {
                 Task { await self.downloadPhoto(path: path, port: port) }
@@ -98,23 +175,24 @@ final class HelperLink: ObservableObject {
         guard let url = URL(string: "http://\(host):\(port)\(path)"),
               let (data, _) = try? await URLSession.shared.data(from: url),
               let image = UIImage(data: data) else {
-            note = "Couldn't download the photo"
+            show("Couldn't download the photo")
             return
         }
         lastPhoto = image
+        photoCount += 1
         let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
         guard status == .authorized || status == .limited else {
-            note = "Allow Photos access to save pictures"
+            show("Allow Photos access to save pictures")
             return
         }
         do {
             try await PHPhotoLibrary.shared().performChanges {
                 PHAssetCreationRequest.forAsset().addResource(with: .photo, data: data, options: nil)
             }
-            note = "Saved to Photos"
+            show("Saved to Photos")
             UINotificationFeedbackGenerator().notificationOccurred(.success)
         } catch {
-            note = "Couldn't save the photo"
+            show("Couldn't save the photo")
         }
     }
 }

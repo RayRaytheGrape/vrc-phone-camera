@@ -7,12 +7,14 @@ struct StreamView: UIViewRepresentable {
     let host: String
     let path: String
     let showStats: Bool
+    var mirrored = false
 
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
         config.allowsInlineMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = []
         let view = WKWebView(frame: .zero, configuration: config)
+        view.navigationDelegate = context.coordinator
         view.isOpaque = false
         view.backgroundColor = .black
         view.scrollView.isScrollEnabled = false
@@ -20,6 +22,8 @@ struct StreamView: UIViewRepresentable {
     }
 
     func updateUIView(_ view: WKWebView, context: Context) {
+        context.coordinator.mirrored = mirrored
+        context.coordinator.applyMirror(view)
         let key = "\(host)|\(path)|\(showStats)"
         guard !host.isEmpty, context.coordinator.loadedKey != key,
               let base = URL(string: "http://\(host):8889/") else { return }
@@ -31,7 +35,18 @@ struct StreamView: UIViewRepresentable {
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
-    final class Coordinator { var loadedKey = "" }
+
+    final class Coordinator: NSObject, WKNavigationDelegate {
+        var loadedKey = ""
+        var mirrored = false
+
+        /// Selfie preview is mirrored like the iPhone front camera. Photos are not.
+        func applyMirror(_ view: WKWebView) {
+            view.evaluateJavaScript("document.getElementById('v').style.transform='\(mirrored ? "scaleX(-1)" : "none")'")
+        }
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { applyMirror(webView) }
+    }
 
     static let playerHTML = #"""
     <!DOCTYPE html>

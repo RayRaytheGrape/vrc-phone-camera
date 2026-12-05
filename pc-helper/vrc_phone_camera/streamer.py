@@ -196,6 +196,8 @@ class FastH264Encoder(aiortc_h264.H264Encoder):
         frame.pict_type = av.video.frame.PictureType.I if force_keyframe else av.video.frame.PictureType.NONE
         if self.codec is None:
             name, opts = pick_encoder()
+            if frame.width * frame.height > 1_500_000 and self._rate < 8_000_000:
+                self._rate = 10_000_000  # 1080p needs more bits to look sharp
             c = av.CodecContext.create(name, "w")
             c.width, c.height = frame.width, frame.height
             c.bit_rate = self._rate
@@ -227,6 +229,24 @@ def install_encoder() -> None:
 # ---------------------------------------------------------------- track
 
 
+def fit_size(src_w: int, src_h: int, box: tuple[int, int] | None) -> tuple[int, int]:
+    """Scale (src_w, src_h) to fit the box, keeping the shape. The box is
+    turned to match the source, so portrait video gets a portrait box.
+    Never upscales. Sizes are even, as H.264 needs."""
+    if box is None:
+        w, h = src_w, src_h
+    else:
+        bw, bh = (max(box), min(box)) if src_w >= src_h else (min(box), max(box))
+        k = min(1.0, bw / src_w, bh / src_h)
+        w, h = round(src_w * k), round(src_h * k)
+    return max(2, w - w % 2), max(2, h - h % 2)
+
+
+def auto_box(encoder: str) -> tuple[int, int]:
+    """1080p when a graphics-card encoder is available, else 720p to spare the CPU."""
+    return (1280, 720) if encoder == "libx264" else (1920, 1080)
+
+
 class SourceTrack(VideoStreamTrack):
     def __init__(self, source: FrameSource, size: tuple[int, int] | None, max_fps: int) -> None:
         super().__init__()
@@ -253,10 +273,8 @@ class SourceTrack(VideoStreamTrack):
         if self._t0 is None:
             self._t0 = now
         frame = av.VideoFrame.from_ndarray(arr, format="rgba")
-        if self.size and (frame.width, frame.height) != self.size:
-            frame = frame.reformat(width=self.size[0], height=self.size[1], format="yuv420p")
-        else:
-            frame = frame.reformat(format="yuv420p")
+        w, h = fit_size(frame.width, frame.height, self.size)
+        frame = frame.reformat(width=w, height=h, format="yuv420p")
         frame.pts = int((now - self._t0) * 90000)
         frame.time_base = fractions.Fraction(1, 90000)
         return frame
@@ -311,7 +329,7 @@ def only_h264(sdp: str) -> str:
 
 class Streamer:
     def __init__(self, source: FrameSource, path: str = "vrc", port: int = 8889,
-                 size: tuple[int, int] | None = (1280, 720), max_fps: int = 60) -> None:
+                 size: tuple[int, int] | None | str = "auto", max_fps: int = 60) -> None:
         self.source, self.path, self.port, self.size, self.max_fps = source, path, port, size, max_fps
         self.pcs: set[RTCPeerConnection] = set()
 
@@ -341,7 +359,10 @@ class Streamer:
 
     async def run(self) -> None:
         install_encoder()
-        await asyncio.get_running_loop().run_in_executor(None, pick_encoder)
+        name, _ = await asyncio.get_running_loop().run_in_executor(None, pick_encoder)
+        if self.size == "auto":
+            self.size = auto_box(name)
+        log.info("Video size: up to %s", "source size" if self.size is None else "%dx%d" % self.size)
         self.source.start()
         app = web.Application()
         app.router.add_post(f"/{self.path}/whep", self.whep)
