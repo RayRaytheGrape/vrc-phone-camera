@@ -98,6 +98,7 @@ class Helper:
             self.vrc.send_message("/usercamera/Zoom", float(msg["v"]))
         elif t == "tracking":
             self.tracking = bool(msg["v"])
+            self.update_avatar_active()
             self.status()
         elif t == "hello":
             print(f"[phone] connected from {self.phone_addr[0]}")
@@ -113,8 +114,21 @@ class Helper:
                 self.chatbox(f"📸 Photo in {n}...")
             time.sleep(1)
         self.vrc.send_message("/usercamera/Capture", True)
+        self.flash()
         if chat:
             self.chatbox("📸 Click!")
+
+    # ---------- avatar signals (optional; see docs/avatar-setup.md) ----------
+    def avatar(self, name: str, value) -> None:
+        self.vrc.send_message(f"/avatar/parameters/{name}", value)
+
+    def update_avatar_active(self) -> None:
+        self.avatar("PhoneCamActive", self.mapper.calibrated and self.tracking)
+
+    def flash(self) -> None:
+        self.avatar("PhoneCamFlash", True)
+        time.sleep(0.25)
+        self.avatar("PhoneCamFlash", False)
 
     def calibrate(self) -> None:
         with self.lock:
@@ -125,6 +139,7 @@ class Helper:
             return self.status("No camera position from VRChat yet. Open the camera and move it a little.")
         self.mapper.calibrate(cam, *self.last_phone_pose)
         print(f"[cal] calibrated at camera pos {tuple(round(c, 2) for c in cam.pos)} (format: {self.codec.fmt})")
+        self.update_avatar_active()
         self.status("calibrated")
 
     def phone_loop(self) -> None:
