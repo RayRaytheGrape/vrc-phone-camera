@@ -1,0 +1,45 @@
+name: Build iPhone app
+
+# Builds an unsigned .ipa on a cloud Mac. Download it from the run's
+# "Artifacts" section and install it from Windows with Sideloadly,
+# which signs it with your Apple ID.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["ios/**", ".github/workflows/ios-build.yml"]
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Generate Xcode project
+        run: |
+          brew install xcodegen
+          cd ios && xcodegen
+
+      - name: Build (unsigned)
+        run: |
+          cd ios
+          xcodebuild -project VRCPhoneCamera.xcodeproj -scheme VRCPhoneCamera \
+            -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Package .ipa
+        run: |
+          cd ios
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/VRCPhoneCamera.app Payload/
+          zip -qr VRCPhoneCamera.ipa Payload
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VRCPhoneCamera-ipa
+          path: ios/VRCPhoneCamera.ipa
+          retention-days: 14

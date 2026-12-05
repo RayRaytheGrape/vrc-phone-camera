@@ -60,7 +60,17 @@ Options: `--scale 2` makes the camera move 2 m in game for every 1 m of phone mo
 
 ## iPhone app
 
-Building it needs a Mac with Xcode 15 or newer.
+### No Mac (Windows only)
+
+1. GitHub builds the app on a cloud Mac: open the repo's **Actions** tab, pick **Build iPhone app**, and click **Run workflow**. When it finishes (about 5–10 minutes), download **VRCPhoneCamera-ipa** from the run page and unzip it to get `VRCPhoneCamera.ipa`.
+2. On the PC, uninstall the Microsoft Store versions of iTunes and iCloud if you have them, then install the web versions linked from [sideloadly.io](https://sideloadly.io).
+3. Install [Sideloadly](https://sideloadly.io), plug in the iPhone with a cable, and tap **Trust** on the phone.
+4. Drag `VRCPhoneCamera.ipa` into Sideloadly, enter your Apple ID, and click **Start**.
+5. On the iPhone: Settings > Privacy & Security > **Developer Mode** > on (the phone restarts). Then Settings > General > VPN & Device Management > tap your Apple ID > **Trust**.
+
+With a free Apple ID the app stops opening after 7 days. Run Sideloadly again to refresh it, or turn on its auto-refresh.
+
+### With a Mac
 
 ```
 brew install xcodegen
@@ -69,7 +79,7 @@ xcodegen
 open VRCPhoneCamera.xcodeproj
 ```
 
-In Xcode, pick your Apple ID under Signing & Capabilities, change the bundle id to something unique, plug in the iPhone, and press Run. With a free Apple ID the app has to be reinstalled every 7 days.
+In Xcode, pick your Apple ID under Signing & Capabilities, change the bundle id to something unique, plug in the iPhone, and press Run.
 
 ### Using it
 
