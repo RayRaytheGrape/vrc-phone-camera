@@ -1,0 +1,92 @@
+"""Turns phone poses (ARKit space) into VRChat camera poses (world space).
+
+Calibration captures the in-game camera pose and the phone pose at the same
+moment. After that, phone movement is applied relative to that point. Only the
+heading (yaw) is re-aligned, so the phone's real tilt and roll stay true to
+gravity and the in-game horizon stays level when the phone is level.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from .mathutil import (
+    Quat,
+    Vec3,
+    arkit_to_unity_pos,
+    arkit_to_unity_quat,
+    q_axis_angle,
+    q_from_unity_euler,
+    q_mul,
+    q_norm,
+    q_rotate,
+    q_to_unity_euler,
+    yaw_deg,
+)
+
+
+@dataclass
+class CameraPose:
+    pos: Vec3
+    rot: Quat
+
+
+class PoseCodec:
+    """Reads and writes /usercamera/Pose arguments.
+
+    VRChat's docs don't state the format. We expect 6 floats
+    (position xyz, Unity euler xyz in degrees) and also accept 7
+    (position xyz, quaternion xyzw). The first message VRChat sends us
+    decides which format we write back.
+    """
+
+    def __init__(self, fmt: str = "auto") -> None:
+        self.fmt = fmt  # "auto", "euler", or "quat"
+
+    def decode(self, args: list) -> CameraPose | None:
+        vals = [float(a) for a in args if isinstance(a, (int, float))]
+        if len(vals) == 6:
+            if self.fmt == "auto":
+                self.fmt = "euler"
+            return CameraPose(tuple(vals[:3]), q_from_unity_euler(*vals[3:6]))
+        if len(vals) == 7:
+            if self.fmt == "auto":
+                self.fmt = "quat"
+            return CameraPose(tuple(vals[:3]), q_norm(tuple(vals[3:7])))
+        return None
+
+    def encode(self, pose: CameraPose) -> list[float]:
+        if self.fmt == "quat":
+            return [*pose.pos, *pose.rot]
+        return [*pose.pos, *q_to_unity_euler(pose.rot)]
+
+
+class PoseMapper:
+    def __init__(self, scale: float = 1.0) -> None:
+        self.scale = scale
+        self._origin_cam: CameraPose | None = None
+        self._origin_phone_pos: Vec3 | None = None
+        self._yaw_fix: Quat = (0.0, 0.0, 0.0, 1.0)
+
+    @property
+    def calibrated(self) -> bool:
+        return self._origin_cam is not None
+
+    def calibrate(self, cam: CameraPose, phone_pos: Vec3, phone_rot: Quat) -> None:
+        u_pos = arkit_to_unity_pos(phone_pos)
+        u_rot = arkit_to_unity_quat(phone_rot)
+        self._origin_cam = cam
+        self._origin_phone_pos = u_pos
+        self._yaw_fix = q_axis_angle((0, 1, 0), yaw_deg(cam.rot) - yaw_deg(u_rot))
+
+    def map(self, phone_pos: Vec3, phone_rot: Quat) -> CameraPose | None:
+        if self._origin_cam is None or self._origin_phone_pos is None:
+            return None
+        u_pos = arkit_to_unity_pos(phone_pos)
+        u_rot = arkit_to_unity_quat(phone_rot)
+        delta = tuple((u_pos[i] - self._origin_phone_pos[i]) * self.scale for i in range(3))
+        moved = q_rotate(self._yaw_fix, delta)  # type: ignore[arg-type]
+        o = self._origin_cam.pos
+        pos = (o[0] + moved[0], o[1] + moved[1], o[2] + moved[2])
+        rot = q_norm(q_mul(self._yaw_fix, u_rot))
+        return CameraPose(pos, rot)

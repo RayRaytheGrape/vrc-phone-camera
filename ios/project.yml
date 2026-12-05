@@ -1,0 +1,29 @@
+name: VRCPhoneCamera
+options:
+  bundleIdPrefix: com.example.vrcphonecamera
+  deploymentTarget:
+    iOS: "17.0"
+targets:
+  VRCPhoneCamera:
+    type: application
+    platform: iOS
+    sources: [VRCPhoneCamera]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.vrcphonecamera
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1"
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationLandscapeRight
+        INFOPLIST_KEY_UIRequiresFullScreen: YES
+        INFOPLIST_KEY_UIStatusBarHidden: YES
+        INFOPLIST_KEY_NSCameraUsageDescription: "The camera is used by ARKit to track where your phone is, so it can move the VRChat camera."
+        INFOPLIST_KEY_NSLocalNetworkUsageDescription: "Connects to the helper app on your PC to control the VRChat camera and show its view."
+        INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription: "Saves the photos you take in VRChat to your Photos."
+    info:
+      path: VRCPhoneCamera/Info.plist
+      properties:
+        UIRequiredDeviceCapabilities: [arkit]
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true

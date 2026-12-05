@@ -1,0 +1,63 @@
+import math
+import random
+
+from vrc_phone_camera.mapper import CameraPose, PoseCodec, PoseMapper
+from vrc_phone_camera.mathutil import (
+    arkit_to_unity_quat, q_axis_angle, q_from_unity_euler, q_rotate, q_to_unity_euler,
+)
+
+
+def close(a, b, tol=1e-6):
+    return all(abs(x - y) < tol for x, y in zip(a, b))
+
+
+def same_rot(a, b):
+    return abs(sum(x * y for x, y in zip(a, b))) > 1 - 1e-9
+
+
+def test_unity_euler_roundtrip():
+    rng = random.Random(1)
+    for _ in range(500):
+        e = (rng.uniform(-85, 85), rng.uniform(0, 360), rng.uniform(0, 360))
+        q = q_from_unity_euler(*e)
+        assert same_rot(q, q_from_unity_euler(*q_to_unity_euler(q)))
+
+
+def test_unity_euler_order():
+    # Unity: yaw 90 turns +Z forward into +X.
+    assert close(q_rotate(q_from_unity_euler(0, 90, 0), (0, 0, 1)), (1, 0, 0))
+    # Pitch +90 (X) points forward down (-Y) in Unity.
+    assert close(q_rotate(q_from_unity_euler(90, 0, 0), (0, 0, 1)), (0, -1, 0))
+
+
+def test_arkit_forward_maps_to_unity_forward():
+    # ARKit camera turned 90 deg left about Y looks toward -X in ARKit space.
+    q = q_axis_angle((0, 1, 0), 90)
+    f_ark = q_rotate(q, (0, 0, -1))
+    assert close(f_ark, (-1, 0, 0))
+    f_unity = q_rotate(arkit_to_unity_quat(q), (0, 0, 1))
+    assert close(f_unity, (-1, 0, 0))  # mirroring Z keeps X
+
+
+def test_mapper_identity_at_calibration_and_moves():
+    cam = CameraPose((10, 2, 5), q_from_unity_euler(0, 90, 0))  # facing +X
+    m = PoseMapper()
+    phone_q = (0, 0, 0, 1)  # ARKit: looking down -Z, level
+    m.calibrate(cam, (0, 1.5, 0), phone_q)
+    out = m.map((0, 1.5, 0), phone_q)
+    assert close(out.pos, cam.pos)
+    assert close(q_rotate(out.rot, (0, 0, 1)), (1, 0, 0))
+    # Walk 1 m forward with the phone (ARKit -Z) -> camera moves 1 m along +X.
+    out = m.map((0, 1.5, -1), phone_q)
+    assert close(out.pos, (11, 2, 5))
+    # Raise phone 0.5 m.
+    assert close(m.map((0, 2.0, 0), phone_q).pos, (10, 2.5, 5))
+
+
+def test_codec_formats():
+    c = PoseCodec()
+    p = c.decode([1, 2, 3, 0, 90, 0])
+    assert c.fmt == "euler" and close(c.encode(p), [1, 2, 3, 0, 90, 0], 1e-4)
+    c = PoseCodec()
+    c.decode([1, 2, 3, 0, 0, 0, 1])
+    assert c.fmt == "quat"

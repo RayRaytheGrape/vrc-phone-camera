@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+ios/*.xcodeproj
+ios/VRCPhoneCamera/Info.plist
+xcuserdata/
+.DS_Store
