@@ -2,73 +2,63 @@ import AVKit
 import SwiftUI
 
 struct ContentView: View {
-    @StateObject private var link = HelperLink()
-    @StateObject private var volumeShutter = VolumeShutter()
-    @State private var tracker: PoseTracker?
+    @StateObject var link = HelperLink()
+    @StateObject var volumeShutter = VolumeShutter()
+    @State var tracker: PoseTracker?
 
     // Saved settings
-    @AppStorage("pcHost") private var pcHost = ""          // empty = find the PC automatically
-    @AppStorage("streamPath") private var streamPath = "vrc"
-    @AppStorage("showStats") private var showStats = false
-    @AppStorage("volumeFallback") private var volumeFallback = false
-    @AppStorage("chatbox") private var chatbox = true
-    @AppStorage("chatboxStatus") private var chatboxStatus = false
-    @AppStorage("timerSeconds") private var timerSeconds = 0
-    @AppStorage("showGrid") private var showGrid = false
-    @AppStorage("showLevel") private var showLevel = true
-    @AppStorage("smoothing") private var smoothing = 0.3
-    @AppStorage("scale") private var scale = 1.0
-    @AppStorage("selfie") private var selfie = false
-    @AppStorage("selfieZoom") private var selfieZoom = 28.0
-    @AppStorage("portrait") private var portrait = false
-    @AppStorage("vrVideoOff") private var vrVideoOff = true
-    @AppStorage("burst") private var burst = 1
-    @AppStorage("levelHorizon") private var levelHorizon = false
-    @AppStorage("heightLock") private var heightLock = false
-    @AppStorage("heightOffset") private var heightOffset = 0.0
+    @AppStorage("pcHost") var pcHost = ""          // empty = find the PC automatically
+    @AppStorage("streamPath") var streamPath = "vrc"
+    @AppStorage("showStats") var showStats = false
+    @AppStorage("volumeFallback") var volumeFallback = false
+    @AppStorage("chatbox") var chatbox = true
+    @AppStorage("chatboxStatus") var chatboxStatus = false
+    @AppStorage("timerSeconds") var timerSeconds = 0
+    @AppStorage("showGrid") var showGrid = false
+    @AppStorage("showLevel") var showLevel = true
+    @AppStorage("smoothing") var smoothing = 0.3
+    @AppStorage("scale") var scale = 1.0
+    @AppStorage("selfie") var selfie = false
+    @AppStorage("selfieZoom") var selfieZoom = 28.0
+    @AppStorage("portrait") var portrait = false
+    @AppStorage("vrVideoOff") var vrVideoOff = true
+    @AppStorage("burst") var burst = 1
+    @AppStorage("levelHorizon") var levelHorizon = false
+    @AppStorage("heightLock") var heightLock = false
+    @AppStorage("heightOffset") var heightOffset = 0.0
+    @AppStorage("theme") var theme = "studio"   // "studio" (VRChat-style) or "classic"
 
     // Camera values (VRChat defaults)
-    @State private var zoom = 45.0
-    @State private var zoomBeforeSelfie = 45.0
-    @State private var sentZoom = 45.0
-    @State private var pinchStartZoom: Double?
-    @State private var exposure = 0.0
-    @State private var aperture = 15.0
-    @State private var focus = 1.5
+    @State var zoom = 45.0
+    @State var zoomBeforeSelfie = 45.0
+    @State var sentZoom = 45.0
+    @State var pinchStartZoom: Double?
+    @State var exposure = 0.0
+    @State var aperture = 15.0
+    @State var focus = 1.5
 
-    @State private var tracking = true
-    @State private var showSettings = false
-    @State private var showControls = false
-    @State private var showPhoto = false
-    @State private var vrMode = false
-    @State private var countdown = 0
-    @State private var flash = false
-    @State private var lastTouch = Date.distantPast   // when the user last moved a camera control
+    @State var tracking = true
+    @State var showSettings = false
+    @State var showControls = false
+    @State var showPhoto = false
+    @State var vrMode = false
+    @State var countdown = 0
+    @State var flash = false
+    @State var lastTouch = Date.distantPast   // when the user last moved a camera control
 
     var body: some View {
         ZStack {
-            Color.black.ignoresSafeArea()
-            if !(vrMode && vrVideoOff) {
-                StreamView(host: link.host, path: streamPath, showStats: showStats, mirrored: selfie)
-                    .ignoresSafeArea()
-                    .gesture(pinchToZoom)
+            if theme == "studio" && !vrMode {
+                studioLayout
+            } else {
+                classicBody
             }
-            if showGrid && !vrMode { GridOverlay().allowsHitTesting(false).ignoresSafeArea() }
-            if showLevel && !vrMode { LevelIndicator(roll: link.roll).allowsHitTesting(false) }
             if volumeFallback { HiddenVolumeView(shutter: volumeShutter).frame(width: 1, height: 1) }
             if countdown > 0 {
                 Text("\(countdown)").font(.system(size: 120, weight: .bold, design: .rounded))
                     .foregroundStyle(.white.opacity(0.85)).shadow(radius: 8).allowsHitTesting(false)
             }
             Color.white.opacity(flash ? 0.6 : 0).ignoresSafeArea().allowsHitTesting(false)
-
-            if vrMode {
-                VRModeView(link: link, onCalibrate: calibrate, onShoot: shoot, onExit: { vrMode = false })
-            } else if portrait {
-                portraitLayout
-            } else {
-                landscapeLayout
-            }
         }
         .foregroundStyle(.white)
         .sheet(isPresented: $showSettings) { settings }
@@ -95,11 +85,30 @@ struct ContentView: View {
         }
     }
 
+    /// The original full-screen look ("Classic" in Settings), plus VR mode.
+    @ViewBuilder var classicBody: some View {
+        Color.black.ignoresSafeArea()
+        if !(vrMode && vrVideoOff) {
+            StreamView(host: link.host, path: streamPath, showStats: showStats, mirrored: selfie)
+                .ignoresSafeArea()
+                .gesture(pinchToZoom)
+        }
+        if showGrid && !vrMode { GridOverlay().allowsHitTesting(false).ignoresSafeArea() }
+        if showLevel && !vrMode { LevelIndicator(roll: link.roll).allowsHitTesting(false) }
+        if vrMode {
+            VRModeView(link: link, onCalibrate: calibrate, onShoot: shoot, onExit: { vrMode = false })
+        } else if portrait {
+            portraitLayout
+        } else {
+            landscapeLayout
+        }
+    }
+
     // MARK: - Layouts
 
     /// Landscape: status top-left, tools bottom-left, shutter column on the right
     /// with an icon rail beside it. Panels scroll instead of pushing things off screen.
-    private var landscapeLayout: some View {
+    var landscapeLayout: some View {
         GeometryReader { geo in
             ZStack {
                 VStack(alignment: .leading, spacing: 8) {
@@ -129,7 +138,7 @@ struct ContentView: View {
     }
 
     /// Portrait: status and Calibrate on top, icon row and shutter bar at the bottom.
-    private var portraitLayout: some View {
+    var portraitLayout: some View {
         GeometryReader { geo in
             VStack(spacing: 10) {
                 HStack(alignment: .top) {
@@ -155,7 +164,7 @@ struct ContentView: View {
         .padding(12)
     }
 
-    private var calibrateButton: some View {
+    var calibrateButton: some View {
         Button(action: calibrate) {
             Label("Calibrate", systemImage: "scope")
                 .font(.caption.weight(.semibold))
@@ -167,7 +176,7 @@ struct ContentView: View {
 
     /// All the small toggles in one strip. It scrolls if the screen is too small,
     /// so buttons never end up off screen.
-    private func iconRail(vertical: Bool) -> some View {
+    func iconRail(vertical: Bool) -> some View {
         let icons = Group { modeButtonsContent; moveButtonsContent }
         return Group {
             if vertical {
@@ -187,7 +196,7 @@ struct ContentView: View {
 
     // MARK: - Pieces
 
-    private var noteView: some View {
+    var noteView: some View {
         Group {
             if let mode = link.cameraMode, mode != 0, mode != 2 {
                 // Video only comes through in Stream mode.
@@ -206,7 +215,7 @@ struct ContentView: View {
         .animation(.easeInOut, value: link.note)
     }
 
-    private var shutterButton: some View {
+    var shutterButton: some View {
         Button(action: shoot) {
             ZStack {
                 Circle().stroke(.white, lineWidth: 4).frame(width: 74, height: 74)
@@ -219,7 +228,7 @@ struct ContentView: View {
         .buttonStyle(PressScale())
     }
 
-    private var toolButtons: some View {
+    var toolButtons: some View {
         let layout = portrait ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
         return layout {
             RoundIcon(system: "gearshape.fill") { showSettings = true }
@@ -257,7 +266,7 @@ struct ContentView: View {
         }
     }
 
-    private var thumbnail: some View {
+    var thumbnail: some View {
         Button { if link.lastPhoto != nil { showPhoto = true } } label: {
             Group {
                 if let img = link.lastPhoto {
@@ -272,7 +281,7 @@ struct ContentView: View {
         }
     }
 
-    private func controlsPanel(maxHeight: CGFloat) -> some View {
+    func controlsPanel(maxHeight: CGFloat) -> some View {
         ScrollView(showsIndicators: true) { controlsContent }
             .scrollBounceBehavior(.basedOnSize)
             .frame(width: 300)
@@ -281,7 +290,7 @@ struct ContentView: View {
             .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
     }
 
-    private var controlsContent: some View {
+    var controlsContent: some View {
         VStack(alignment: .leading, spacing: 6) {
             slider("Zoom", $zoom, 20...150, "%.0f") { sendZoom($0) }
             slider("Camera height", $heightOffset, -1...2, "%+.2f m") { link.setHeightOffset($0) }
@@ -310,7 +319,7 @@ struct ContentView: View {
     }
 
     /// A labelled slider. `reversed` flips the direction (for blur: more blur = lower f-number).
-    private func slider(_ title: String, _ value: Binding<Double>, _ range: ClosedRange<Double>, _ format: String,
+    func slider(_ title: String, _ value: Binding<Double>, _ range: ClosedRange<Double>, _ format: String,
                         reversed: Bool = false, scaleLabel: Double = 1,
                         send: @escaping (Double) -> Void) -> some View {
         let shown = reversed
@@ -334,7 +343,7 @@ struct ContentView: View {
 
     /// Pinch out to zoom in, like the iPhone camera (higher VRChat zoom = closer).
     /// At the limits the starting point follows the fingers, so reversing responds at once.
-    private var pinchToZoom: some Gesture {
+    var pinchToZoom: some Gesture {
         MagnifyGesture()
             .onChanged { g in
                 lastTouch = Date()
@@ -351,14 +360,14 @@ struct ContentView: View {
 
     /// Only send a zoom value when it really changed, so holding at a limit
     /// doesn't flood VRChat with the same value.
-    private func sendZoom(_ v: Double) {
+    func sendZoom(_ v: Double) {
         guard abs(v - sentZoom) >= 0.25 || (v != sentZoom && (v == 20 || v == 150)) else { return }
         sentZoom = v
         link.setZoom(v)
         if selfie { selfieZoom = v }
     }
 
-    private var statusBadge: some View {
+    var statusBadge: some View {
         let (text, color): (String, Color) =
             !link.connected ? (link.host.isEmpty ? "Looking for your PC…" : "Connecting…", .red)
             : (!link.vrchatSeen || link.cameraMode == 0) ? ("Open the VRChat camera", .orange)
@@ -378,7 +387,7 @@ struct ContentView: View {
 
     // MARK: - Actions
 
-    private func pushSettings() {
+    func pushSettings() {
         link.setSmoothing(smoothing)
         link.setScale(scale)
         link.setChatboxStatus(chatboxStatus)
@@ -391,7 +400,7 @@ struct ContentView: View {
 
     /// Show VRChat's real camera values on the phone's controls, unless the
     /// user is adjusting them right now.
-    private func syncFromCamera() {
+    func syncFromCamera() {
         guard Date().timeIntervalSince(lastTouch) > 1.5 else { return }
         func num(_ key: String) -> Double? {
             if let d = link.cam[key] as? Double { return d }
@@ -410,18 +419,18 @@ struct ContentView: View {
         }
     }
 
-    private func calibrate() {
+    func calibrate() {
         link.calibrate()
         haptic(.success)
     }
 
-    private func cycleTimer() {
+    func cycleTimer() {
         let options = [0, 3, 5, 10]
         timerSeconds = options[((options.firstIndex(of: timerSeconds) ?? 0) + 1) % options.count]
     }
 
     /// Like the iPhone front camera: turn around, mirror the preview, and go a bit wider.
-    private func toggleSelfie() {
+    func toggleSelfie() {
         selfie.toggle()
         link.setSelfie(selfie)
         if selfie {
@@ -434,7 +443,7 @@ struct ContentView: View {
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
     }
 
-    private func togglePortrait() {
+    func togglePortrait() {
         portrait.toggle()
         tracker?.portrait = portrait
         Orientation.set(portrait: portrait)
@@ -443,7 +452,7 @@ struct ContentView: View {
 
     /// Takes a photo now, or after the timer. The PC app runs the countdown so
     /// it can also show it in the VRChat chatbox.
-    private func shoot() {
+    func shoot() {
         guard countdown == 0 else { return }
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         link.capture(delay: timerSeconds, chatbox: chatbox, burst: burst)
@@ -457,18 +466,18 @@ struct ContentView: View {
     }
 
     /// Quick white blink on screen when the photo is taken.
-    private func blink() {
+    func blink() {
         withAnimation(.easeOut(duration: 0.05)) { flash = true }
         withAnimation(.easeIn(duration: 0.25).delay(0.08)) { flash = false }
     }
 
-    private func haptic(_ type: UINotificationFeedbackGenerator.FeedbackType) {
+    func haptic(_ type: UINotificationFeedbackGenerator.FeedbackType) {
         UINotificationFeedbackGenerator().notificationOccurred(type)
     }
 
     // MARK: - Settings
 
-    private var settings: some View {
+    var settings: some View {
         NavigationStack {
             Form {
                 Section {
@@ -493,6 +502,13 @@ struct ContentView: View {
                 }
                 Section("VR mode") {
                     Toggle("Turn off video in VR mode (saves battery)", isOn: $vrVideoOff)
+                }
+                Section("Look") {
+                    Picker("Theme", selection: $theme) {
+                        Text("Studio").tag("studio")
+                        Text("Classic").tag("classic")
+                    }
+                    .pickerStyle(.segmented)
                 }
                 Section("Screen") {
                     Toggle("Level indicator", isOn: $showLevel)
