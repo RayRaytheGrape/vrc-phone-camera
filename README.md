@@ -62,7 +62,7 @@ python -m vrc_phone_camera
 | `--height-offset 0.3` | Start with the camera raised (also a slider in the app) |
 | `--rate 90` | Camera updates per second sent to VRChat (default 60) |
 
-In VRChat: turn OSC on (Action Menu > Options > OSC), open the camera, switch it to **Stream** mode with Spout on, and keep the camera menu open. VRChat only accepts camera OSC while that menu is open.
+In VRChat: turn OSC on once (Action Menu > Options > OSC), then just open the camera and keep its menu open. The app switches it to Stream mode, turns on the video feed and turns off settings that fight the phone by itself (Settings > "Set up the VRChat camera automatically"). VRChat only accepts camera OSC while the camera menu is open.
 
 If another OSC app already uses port 9001, the PC app falls back to reading the camera through VRChat's OSCQuery, so both can run.
 

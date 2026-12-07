@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import atexit
 import functools
 import http.server
 import json
@@ -75,6 +76,13 @@ class Helper:
         self.target_time = 0.0
         self.last_seq = -1
         self.last_target_pos = None
+        self.last_sent: CameraPose | None = None   # last pose we told VRChat
+        self.last_sent_time = 0.0
+        self.target_moved_time = 0.0
+        self.pose_bias = (0.0, 0.0, 0.0)  # VRChat may report the camera slightly off from where we set it
+        self.auto_setup = True              # put the VRChat camera in the right state automatically
+        self.last_phone_packet = 0.0
+        self.avatar_active_sent: bool | None = None
         self.photo_paths: set[str] = set()  # only these files are served to the phone
         self.video_opts = None  # set by main() when streaming
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -88,8 +96,7 @@ class Helper:
             if pose is None:
                 log.warning("unexpected Pose args: %r", values)
                 return
-            with self.lock:
-                self.cam_pose = pose
+            self.set_reported_pose(pose)
         else:
             if values:
                 self.update_cam_state({address.rsplit("/", 1)[-1]: values[0]})
@@ -102,9 +109,20 @@ class Helper:
         if isinstance(pose, list):
             decoded = self.codec.decode(pose)
             if decoded:
-                with self.lock:
-                    self.cam_pose = decoded
+                self.set_reported_pose(decoded)
         self.update_cam_state({k.rsplit("/", 1)[-1]: v for k, v in values.items() if k.startswith("/usercamera/")})
+
+    def set_reported_pose(self, pose: CameraPose) -> None:
+        now = time.perf_counter()
+        with self.lock:
+            self.cam_pose = pose
+            sent = self.last_sent
+            # Learn any fixed offset between what we send and what VRChat reports,
+            # but only while the camera is holding still (no lag from movement).
+            if sent and now - self.last_sent_time < 0.5 and now - self.target_moved_time > 0.7:
+                d = tuple(a - b for a, b in zip(pose.pos, sent.pos))
+                if sum(c * c for c in d) < 0.25:
+                    self.pose_bias = tuple(0.8 * b + 0.2 * c for b, c in zip(self.pose_bias, d))  # type: ignore[assignment]
 
     def update_cam_state(self, changes: dict) -> None:
         changed = {}
@@ -123,6 +141,9 @@ class Helper:
                 changed[name] = v
         if changed:
             self.send_phone({"t": "cam", "state": changed})
+            # Camera opened in another mode (VRChat opens in Photo): switch it for the phone.
+            if self.auto_setup and self.phone_addr and ("Mode" in changed or changed.get("Streaming") is False):
+                self.ensure_camera_ready()
             if "OrientationIsLandscape" in changed and self.video_opts:
                 self.video_opts.portrait = not bool(changed["OrientationIsLandscape"])
 
@@ -147,6 +168,8 @@ class Helper:
 
     def send_pose(self, pose: CameraPose) -> None:
         self.vrc.send_message("/usercamera/Pose", self.codec.encode(pose))
+        self.last_sent = pose
+        self.last_sent_time = time.perf_counter()
 
     # ---------- phone <-> app ----------
     def send_phone(self, msg: dict) -> None:
@@ -180,6 +203,7 @@ class Helper:
                 if self.last_seq - 1000 < n <= self.last_seq:
                     return
                 self.last_seq = n
+            self.last_phone_packet = time.perf_counter()
             p, q = tuple(msg["p"]), tuple(msg["q"])
             prev = self.last_phone_pose
             self.last_phone_pose = (p, q)
@@ -194,9 +218,14 @@ class Helper:
                 self.last_target_pos = target.pos
                 if self.selfie:
                     target = CameraPose(target.pos, q_mul(target.rot, TURN_AROUND))
+                new_target = self.stabilize(target)
+                now = time.perf_counter()
                 with self.lock:
-                    self.target = self.stabilize(target)
-                    self.target_time = time.perf_counter()
+                    old = self.target
+                    if old is None or sum((a - b) ** 2 for a, b in zip(old.pos, new_target.pos)) > 2.5e-5:
+                        self.target_moved_time = now
+                    self.target = new_target
+                    self.target_time = now
         elif t == "calibrate":
             self.calibrate()
         elif t == "capture":
@@ -210,6 +239,8 @@ class Helper:
         elif t == "height_lock":
             self.want_height_lock = bool(msg["v"])
             self.height_lock = None  # taken from the next pose
+        elif t == "auto_setup":
+            self.auto_setup = bool(msg["v"])
         elif t == "mode":
             self.vrc.send_message("/usercamera/Mode", int(msg["v"]))
         elif t == "zoom":
@@ -249,6 +280,8 @@ class Helper:
             self.last_seq = -1  # the phone app (re)started and counts from 1 again
             log.info("Phone connected from %s", self.phone_addr[0] if self.phone_addr else "?")
             self.status("connected")
+            if self.auto_setup:
+                self.ensure_camera_ready(opening=True)
             if self.cam_state:
                 self.send_phone({"t": "cam", "state": self.cam_state})
 
@@ -295,6 +328,12 @@ class Helper:
                 time.sleep(delay)
             else:
                 next_t = time.perf_counter()  # fell behind; don't try to catch up
+            # Phone gone quiet (app closed, Wi-Fi lost): hide the avatar prop.
+            silent = time.perf_counter() - self.last_phone_packet > 5
+            if silent and self.avatar_active_sent:
+                self.update_avatar_active(force_off=True)
+            elif not silent and self.avatar_active_sent is False and self.mapper.calibrated and self.tracking:
+                self.update_avatar_active()
             with self.lock:
                 target, age = self.target, time.perf_counter() - self.target_time
             if target is None or self.playing or not self.tracking or age > 1.0:
@@ -311,8 +350,10 @@ class Helper:
                 self.chatbox("🎥 Filming with phone camera")
 
     # ---------- avatar (optional; see docs/avatar-setup.md) ----------
-    def update_avatar_active(self) -> None:
-        self.vrc.send_message("/avatar/parameters/PhoneCamActive", bool(self.mapper.calibrated and self.tracking))
+    def update_avatar_active(self, force_off: bool = False) -> None:
+        on = bool(self.mapper.calibrated and self.tracking and not force_off)
+        self.avatar_active_sent = on
+        self.vrc.send_message("/avatar/parameters/PhoneCamActive", on)
 
     # ---------- recorded moves ----------
     def handle_rec(self, cmd: str) -> None:
@@ -345,10 +386,32 @@ class Helper:
         self.smoother.reset()
         # Re-anchor so live tracking resumes from where the move ended.
         if self.last_phone_pose and path:
-            self.mapper.calibrate(self.unflip(path[-1][1]), *self.last_phone_pose)
+            self.mapper.calibrate(self.unapply(path[-1][1]), *self.last_phone_pose)
         self.status("Move finished")
 
+    def ensure_camera_ready(self, opening: bool = False) -> None:
+        """Put VRChat's camera in the state the phone needs: Stream mode with the
+        Spout feed on, and none of the options that move the camera by themselves.
+        VRChat's toggles flip when sent, so we only send ones we know are wrong."""
+        mode = self.cam_state.get("Mode")
+        if mode != 2 and (opening or mode not in (None, 0)):
+            self.vrc.send_message("/usercamera/Mode", 2)
+            log.info("Switched the VRChat camera to Stream mode")
+        if self.cam_state.get("Streaming") is False:
+            self.vrc.send_message("/usercamera/Streaming", True)
+            log.info("Turned on the camera's Spout stream")
+        fixed = []
+        for key, label in FIGHTING_OPTIONS.items():
+            if self.cam_flags.get(key):
+                self.vrc.send_message(f"/usercamera/{key}", False)
+                self.cam_flags[key] = False
+                fixed.append(label)
+        if fixed:
+            self.status("Turned off " + ", ".join(fixed) + " so it doesn't fight the phone")
+
     def warn_fighting(self) -> None:
+        if self.auto_setup:
+            return self.ensure_camera_ready()
         on = [label for key, label in FIGHTING_OPTIONS.items() if self.cam_flags.get(key)]
         if on:
             msg = "Turn off " + ", ".join(on) + " in the VRChat camera to stop flicker"
@@ -359,14 +422,38 @@ class Helper:
         """The camera's 'phone-facing' pose, undoing the selfie turn if it's on."""
         return CameraPose(pose.pos, q_mul(pose.rot, TURN_AROUND)) if self.selfie else pose
 
-    def calibrate(self) -> None:
+    def unapply(self, pose: CameraPose) -> CameraPose:
+        """Undo the extras we add on top of the phone (selfie turn, height offset),
+        so re-anchoring on a pose doesn't add them a second time."""
+        pose = self.unflip(pose)
+        if self.height_offset:
+            pose = CameraPose((pose.pos[0], pose.pos[1] - self.height_offset, pose.pos[2]), pose.rot)
+        return pose
+
+    def calibration_base(self) -> CameraPose | None:
+        """Where the camera really is now. While we're driving it, that's the pose
+        we last sent; otherwise VRChat's reported pose (corrected for any offset)."""
         with self.lock:
-            cam = self.cam_pose
+            sent, cam, bias = self.last_sent, self.cam_pose, self.pose_bias
+        if sent is not None and time.perf_counter() - self.last_sent_time < 1.0:
+            return self.unapply(sent)
+        if cam is None:
+            return None
+        if self.last_sent is None:
+            # Never driven it this session: VRChat's pose is the truth, nothing to undo.
+            return cam
+        corrected = CameraPose(tuple(c - b for c, b in zip(cam.pos, bias)), cam.rot)  # type: ignore[arg-type]
+        return self.unapply(corrected)
+
+    def calibrate(self) -> None:
+        if self.auto_setup:
+            self.ensure_camera_ready(opening=True)
         if self.last_phone_pose is None:
             return self.status("No movement from the phone yet")
+        cam = self.calibration_base()
         if cam is None:
             return self.status("No camera position from VRChat yet. Open the camera and move it a little.")
-        self.mapper.calibrate(self.unflip(cam), *self.last_phone_pose)
+        self.mapper.calibrate(cam, *self.last_phone_pose)
         self.smoother.reset()
         self.height_lock = None
         with self.lock:
@@ -555,6 +642,17 @@ def main() -> None:
 
     helper = Helper(args)
     helper.start_background()
+
+    def on_exit() -> None:
+        # Don't leave the avatar prop or a chatbox message behind.
+        try:
+            helper.update_avatar_active(force_off=True)
+            if helper.chatbox_status:
+                helper.chatbox("")
+        except Exception:  # noqa: BLE001
+            pass
+
+    atexit.register(on_exit)
     log.info("This PC's IP (if the phone doesn't find it automatically): %s", local_ip())
     _zc = advertise(args)  # keep a reference so it stays registered
     from .vrc_query import VRChatQuery

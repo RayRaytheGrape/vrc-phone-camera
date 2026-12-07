@@ -367,7 +367,13 @@ class Streamer:
 
     async def whep(self, request: web.Request) -> web.Response:
         offer = await request.text()
+        # A reconnecting phone leaves its old connection behind until it times
+        # out, still encoding video. Close older viewers from the same device.
+        for old in [p for p in self.pcs if getattr(p, "_viewer", None) == request.remote]:
+            self.pcs.discard(old)
+            await old.close()
         pc = RTCPeerConnection()
+        pc._viewer = request.remote  # type: ignore[attr-defined]
         self.pcs.add(pc)
 
         @pc.on("connectionstatechange")

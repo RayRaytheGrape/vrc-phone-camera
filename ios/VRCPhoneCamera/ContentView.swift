@@ -26,7 +26,9 @@ struct ContentView: View {
     @AppStorage("levelHorizon") var levelHorizon = false
     @AppStorage("heightLock") var heightLock = false
     @AppStorage("heightOffset") var heightOffset = 0.0
-    @AppStorage("theme") var theme = "studio"   // "studio" (VRChat-style) or "classic"
+    @AppStorage("theme") var theme = "studio"
+    @AppStorage("autoSetup") var autoSetup = true
+    @Environment(\.scenePhase) var scenePhase   // "studio" (VRChat-style) or "classic"
 
     // Camera values (VRChat defaults)
     @State var zoom = 45.0
@@ -70,6 +72,12 @@ struct ContentView: View {
         }
         .onChange(of: link.photoCount) { _, _ in if vrMode { haptic(.success) } }
         .onChange(of: link.camRevision) { _, _ in syncFromCamera() }
+        .onChange(of: scenePhase) { _, phase in
+            guard phase == .active else { return }
+            UIApplication.shared.isIdleTimerDisabled = true
+            link.wake()
+            if volumeFallback { volumeShutter.start() }  // iOS drops the audio session in the background
+        }
         .onAppear {
             guard tracker == nil else { return }  // only set up once
             UIApplication.shared.isIdleTimerDisabled = true  // keep the screen on while filming
@@ -396,6 +404,8 @@ struct ContentView: View {
         link.setLevelHorizon(levelHorizon)
         link.setHeightLock(heightLock)
         link.setHeightOffset(heightOffset)
+        link.setAutoSetup(autoSetup)
+        link.setTracking(tracking)
     }
 
     /// Show VRChat's real camera values on the phone's controls, unless the
@@ -489,6 +499,12 @@ struct ContentView: View {
                     }
                 } header: { Text("PC address") } footer: {
                     Text("Leave empty to find the PC automatically. Type its IP if that doesn't work.")
+                }
+                Section {
+                    Toggle("Set up the VRChat camera automatically", isOn: $autoSetup)
+                        .onChange(of: autoSetup) { _, v in link.setAutoSetup(v) }
+                } header: { Text("VRChat camera") } footer: {
+                    Text("Switches the camera to Stream mode, turns on its video feed, and turns off Look-At-Me, Auto Level, Fly mode and Smoothing so they don't fight the phone. Keep the camera menu open in game.")
                 }
                 Section("In game") {
                     Toggle("Photo countdown in chatbox", isOn: $chatbox)

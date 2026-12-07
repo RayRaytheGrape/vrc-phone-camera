@@ -39,6 +39,8 @@ final class HelperLink: ObservableObject {
 
     /// Connect to a typed-in address, or search the network when it's empty.
     func start(manualHost: String) {
+        self.manualHost = manualHost
+        lastReconnect = Date()
         if manualHost.isEmpty { discover() } else { stopDiscovery(); connect(to: manualHost) }
         heartbeat?.invalidate()
         heartbeat = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
@@ -46,11 +48,33 @@ final class HelperLink: ObservableObject {
         }
     }
 
+    private var lastReconnect = Date.distantPast
+    private var manualHost = ""
+
     private func tick() {
         send(["t": "ping"])
-        if connected && Date().timeIntervalSince(lastStatus) > 5 {
-            connected = false  // PC app closed or Wi-Fi dropped; keep pinging until it's back
+        let silent = Date().timeIntervalSince(lastStatus)
+        if connected && silent > 5 {
+            connected = false  // PC app closed or Wi-Fi dropped
         }
+        // The connection can die for good (app in background, Wi-Fi change, PC
+        // restarted with a new address). Rebuild it every few seconds until it answers.
+        if !connected && Date().timeIntervalSince(lastReconnect) > 6 {
+            lastReconnect = Date()
+            if manualHost.isEmpty {
+                stopDiscovery()
+                host = ""
+                discover()
+            } else {
+                connect(to: manualHost)
+            }
+        }
+    }
+
+    /// Called when the app comes back to the foreground.
+    func wake() {
+        lastReconnect = .distantPast
+        tick()
     }
 
     func connect(to host: String) {
@@ -128,6 +152,7 @@ final class HelperLink: ObservableObject {
     func setHeightLock(_ on: Bool) { send(["t": "height_lock", "v": on]) }
     func setMode(_ mode: Int) { send(["t": "mode", "v": mode]) }
     func setHeightOffset(_ v: Double) { send(["t": "height", "v": v]) }
+    func setAutoSetup(_ on: Bool) { send(["t": "auto_setup", "v": on]) }
     func setZoom(_ v: Double) { send(["t": "zoom", "v": v]) }
     func setTracking(_ on: Bool) { send(["t": "tracking", "v": on]) }
     func set(_ key: String, _ v: Double) { send(["t": "set", "key": key, "v": v]) }

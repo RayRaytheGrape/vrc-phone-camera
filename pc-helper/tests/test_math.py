@@ -174,3 +174,51 @@ def test_out_of_order_and_jump_guard():
     h.handle_phone({"t": "height", "v": 0.5})
     h.handle_phone({"t": "pose", "n": 7, "p": [5, 0, 0.1], "q": [0, 0, 0, 1]})
     assert close(h.target.pos, (first[0], first[1] + 0.5, first[2]))
+
+
+def _helper():
+    import argparse
+    from vrc_phone_camera.helper import Helper
+    a = argparse.Namespace(vrc_host="127.0.0.1", vrc_port=9299, pose_format="auto", scale=1, smoothing=0,
+                           phone_port=0, verbose=False)
+    h = Helper(a)
+    h.status = lambda note="": None
+    h.auto_setup = False
+    return h
+
+
+def _drive(h, phone=(0, 0, 0), n=[100]):
+    n[0] += 1
+    h.handle_phone({"t": "pose", "n": n[0], "p": list(phone), "q": [0, 0, 0, 1]})
+    out = h.smoother(h.target)
+    h.send_pose(out)
+    return out
+
+
+def test_repeated_calibrate_does_not_climb():
+    import time as _t
+    h = _helper()
+    h.set_reported_pose(CameraPose((0, 1.6, 0), (0, 0, 0, 1)))
+    h.handle_phone({"t": "pose", "n": 1, "p": [0, 0, 0], "q": [0, 0, 0, 1]})
+    h.handle_phone({"t": "height", "v": 0.5})
+    h.calibrate()
+    first = _drive(h).pos
+    for _ in range(5):
+        # VRChat reports the camera 10 cm above where we put it
+        h.set_reported_pose(CameraPose((first[0], first[1] + 0.1, first[2]), (0, 0, 0, 1)))
+        h.calibrate()
+        out = _drive(h).pos
+        assert close(out, first, 1e-6), out
+
+
+def test_calibrate_after_pause_uses_vrchat_with_offset_removed():
+    h = _helper()
+    h.set_reported_pose(CameraPose((0, 1.6, 0), (0, 0, 0, 1)))
+    h.handle_phone({"t": "pose", "n": 1, "p": [0, 0, 0], "q": [0, 0, 0, 1]})
+    h.handle_phone({"t": "height", "v": 0.5})
+    h.calibrate()
+    sent = _drive(h).pos                    # (0, 2.1, 0)
+    h.last_sent_time -= 10                  # long pause: not driving any more
+    h.set_reported_pose(CameraPose(sent, (0, 0, 0, 1)))
+    h.calibrate()
+    assert close(_drive(h).pos, sent, 1e-6)  # stays put, doesn't add 0.5 m again
