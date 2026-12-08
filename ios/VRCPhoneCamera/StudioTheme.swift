@@ -23,14 +23,27 @@ enum Studio {
 extension ContentView {
     var studioLayout: some View {
         GeometryReader { geo in
-            let tileHeight: CGFloat = portrait ? 84 : 68
-            VStack(spacing: portrait ? 12 : 8) {
-                studioHint
-                studioViewfinder
-                studioTiles.frame(height: tileHeight)
+            Group {
+                if portrait {
+                    VStack(spacing: 12) {
+                        studioHint
+                        studioViewfinder
+                        studioTiles.frame(height: 88)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                } else {
+                    // Landscape phones are wider than 16:9, so the spare width goes to a
+                    // slim button column and the camera view gets the full height.
+                    HStack(spacing: 8) {
+                        studioViewfinder
+                            .overlay(alignment: .top) { studioHint.frame(maxWidth: 420).padding(.top, 10) }
+                        studioTiles.frame(width: 92)
+                    }
+                    .padding(.vertical, 4)
+                    .padding(.horizontal, 4)
+                }
             }
-            .padding(.horizontal, portrait ? 12 : 16)
-            .padding(.vertical, 8)
             .frame(width: geo.size.width, height: geo.size.height)
         }
         .background(StudioBackground().ignoresSafeArea())
@@ -68,7 +81,7 @@ extension ContentView {
         .font(Studio.font(portrait ? 16 : 15))
         .padding(.horizontal, 14).padding(.vertical, 6)
         .background(Capsule().fill(Color.black.opacity(0.45)))
-        .overlay(Capsule().stroke(Color.white.opacity(0.18), lineWidth: 1))
+        .overlay(Capsule().strokeBorder(Color.white.opacity(0.18), lineWidth: 1))
     }
 
     // MARK: Viewfinder
@@ -85,12 +98,17 @@ extension ContentView {
                 // Top: settings (left) and selfie flip (centre)
                 VStack {
                     ZStack {
-                        HStack {
+                        HStack(spacing: 8) {
                             circleButton("gearshape.fill") { showSettings = true }
+                            if !portrait {
+                                circleButton("arrow.triangle.2.circlepath.camera", tint: selfie ? .yellow : .white) { toggleSelfie() }
+                            }
                             Spacer()
                         }
-                        circleButton("arrow.triangle.2.circlepath.camera", size: 50, tint: selfie ? .yellow : .white) {
-                            toggleSelfie()
+                        if portrait {
+                            circleButton("arrow.triangle.2.circlepath.camera", size: 50, tint: selfie ? .yellow : .white) {
+                                toggleSelfie()
+                            }
                         }
                     }
                     Spacer()
@@ -139,10 +157,11 @@ extension ContentView {
                     }
                 }
             }
-            .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
-            .padding(7)
-            .background(RoundedRectangle(cornerRadius: 30, style: .continuous).fill(Studio.rim))
-            .overlay(RoundedRectangle(cornerRadius: 30, style: .continuous).stroke(Color.white.opacity(0.08), lineWidth: 1))
+            .clipShape(RoundedRectangle(cornerRadius: portrait ? 24 : 20, style: .continuous))
+            .padding(portrait ? 7 : 4)
+            .background(RoundedRectangle(cornerRadius: portrait ? 30 : 24, style: .continuous).fill(Studio.rim))
+            .overlay(RoundedRectangle(cornerRadius: portrait ? 30 : 24, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.08), lineWidth: 1))
             .shadow(color: .black.opacity(0.5), radius: 12, y: 6)
         }
     }
@@ -171,7 +190,7 @@ extension ContentView {
                 .foregroundStyle(tint)
                 .frame(width: size, height: size)
                 .background(Circle().fill(Color.black.opacity(0.45)))
-                .overlay(Circle().stroke(Color.white.opacity(0.12), lineWidth: 1))
+                .overlay(Circle().strokeBorder(Color.white.opacity(0.12), lineWidth: 1))
         }
         .buttonStyle(PressScale())
     }
@@ -183,18 +202,14 @@ extension ContentView {
             .frame(maxHeight: max(140, maxHeight))
             .fixedSize(horizontal: false, vertical: true)
             .background(RoundedRectangle(cornerRadius: 16).fill(Studio.tile.opacity(0.94)))
-            .overlay(RoundedRectangle(cornerRadius: 16).stroke(Studio.tileBorder, lineWidth: 1))
+            .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Studio.tileBorder, lineWidth: 1))
             .tint(Studio.accent)
             .padding(.bottom, 4)
     }
 
     // MARK: Tile row
 
-    private var studioTiles: some View {
-        ScrollViewReader { proxy in
-            HStack(spacing: 8) {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
+    @ViewBuilder private var studioTileButtons: some View {
                         tile("camera.fill", burst > 1 ? "Photo ×\(burst)" : "Take Photo", hot: true) { shoot() }
                             .id("first")
                         tile("timer", timerSeconds == 0 ? "Timer Off" : "Timed (\(timerSeconds)s)", on: timerSeconds > 0) { cycleTimer() }
@@ -221,12 +236,27 @@ extension ContentView {
                         lastPhotoTile
                         tile("visionpro", "VR Mode") { vrMode = true }
                             .id("last")
+    }
+
+    private var studioTiles: some View {
+        ScrollViewReader { proxy in
+            if portrait {
+                HStack(spacing: 6) {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        // Padding gives the borders and the press animation room,
+                        // so the scroll view doesn't shave the tops off.
+                        HStack(spacing: 8) { studioTileButtons }.padding(.vertical, 4).padding(.horizontal, 2)
+                    }
+                    .scrollBounceBehavior(.basedOnSize)
+                    Button { withAnimation { proxy.scrollTo("last", anchor: .trailing) } } label: {
+                        Image(systemName: "chevron.right").font(.system(size: 26, weight: .bold)).frame(width: 22)
                     }
                 }
-                .scrollBounceBehavior(.basedOnSize)
-                Button { withAnimation { proxy.scrollTo("last", anchor: .trailing) } } label: {
-                    Image(systemName: "chevron.right").font(.system(size: 26, weight: .bold)).frame(width: 22)
+            } else {
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(spacing: 6) { studioTileButtons }.padding(.vertical, 4).padding(.horizontal, 3)
                 }
+                .scrollBounceBehavior(.basedOnSize)
             }
         }
     }
@@ -235,16 +265,15 @@ extension ContentView {
                       action: @escaping () -> Void) -> some View {
         Button(action: action) {
             VStack(spacing: 4) {
-                Image(systemName: icon).font(.system(size: portrait ? 26 : 22, weight: .semibold))
-                    .frame(height: portrait ? 30 : 26)
-                Text(title).font(Studio.font(portrait ? 15 : 14)).lineLimit(1).minimumScaleFactor(0.7)
+                Image(systemName: icon).font(.system(size: portrait ? 26 : 20, weight: .semibold))
+                    .frame(height: portrait ? 30 : 22)
+                Text(title).font(Studio.font(portrait ? 15 : 13)).lineLimit(1).minimumScaleFactor(0.6)
             }
             .foregroundStyle(on ? Studio.accent : .white)
-            .frame(width: portrait ? 92 : 98)
-            .frame(maxHeight: .infinity)
+            .modifier(TileSize(portrait: portrait))
             .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(hot ? Studio.tileHot : Studio.tile))
             .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(on ? Studio.accent.opacity(0.8) : Studio.tileBorder, lineWidth: on ? 2 : 1.5))
+                .strokeBorder(on ? Studio.accent.opacity(0.8) : Studio.tileBorder, lineWidth: on ? 2 : 1.5))
         }
         .buttonStyle(PressScale())
     }
@@ -261,10 +290,9 @@ extension ContentView {
                 Text("Last Photo").font(Studio.font(14)).padding(.vertical, 3).frame(maxWidth: .infinity)
                     .background(Color.black.opacity(0.5))
             }
-            .frame(width: portrait ? 92 : 98)
-            .frame(maxHeight: .infinity)
+            .modifier(TileSize(portrait: portrait))
             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Studio.tileBorder, lineWidth: 1.5))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Studio.tileBorder, lineWidth: 1.5))
         }
         .buttonStyle(PressScale())
     }
@@ -341,5 +369,18 @@ struct SeededRandom {
     mutating func next() -> CGFloat {
         state = state &* 6364136223846793005 &+ 1442695040888963407
         return CGFloat(Double(state >> 11) / Double(1 << 53))
+    }
+}
+
+/// Tiles are wide-and-tall in the bottom row (portrait) and short in the side
+/// column (landscape).
+struct TileSize: ViewModifier {
+    let portrait: Bool
+    func body(content: Content) -> some View {
+        if portrait {
+            content.frame(width: 92).frame(maxHeight: .infinity)
+        } else {
+            content.frame(width: 84, height: 58)
+        }
     }
 }
