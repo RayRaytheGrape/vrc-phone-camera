@@ -396,6 +396,13 @@ struct ContentView: View {
 
     // MARK: - Actions
 
+    var appVersion: String {
+        let info = Bundle.main.infoDictionary
+        let v = info?["CFBundleShortVersionString"] as? String ?? "1.0"
+        let b = info?["CFBundleVersion"] as? String
+        return b.map { "\(v) (\($0))" } ?? v
+    }
+
     func pushSettings() {
         link.setSmoothing(smoothing)
         link.setScale(scale)
@@ -542,6 +549,25 @@ struct ContentView: View {
                 Section("Advanced") {
                     TextField("Stream name", text: $streamPath)
                         .autocorrectionDisabled().textInputAutocapitalization(.never)
+                }
+                Section("About") {
+                    VStack(spacing: 6) {
+                        Text("VRC Cam")
+                            .font(.headline)
+                        Text("Version \(appVersion)")
+                            .font(.caption).foregroundStyle(.secondary)
+                        Text("Created by RayRay with love <3")
+                            .font(.subheadline)
+                            .padding(.top, 4)
+                        Text("December 2026")
+                            .font(.caption).foregroundStyle(.secondary)
+                        Text("Special thanks to Claude Opus 5.5")
+                            .font(.caption).foregroundStyle(.secondary)
+                            .padding(.top, 4)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .multilineTextAlignment(.center)
+                    .padding(.vertical, 6)
                 }
             }
             .navigationTitle("Settings")
