@@ -196,7 +196,7 @@ def _drive(h, phone=(0, 0, 0), n=[100]):
 
 
 def test_repeated_calibrate_does_not_climb():
-    import time as _t
+
     h = _helper()
     h.set_reported_pose(CameraPose((0, 1.6, 0), (0, 0, 0, 1)))
     h.handle_phone({"t": "pose", "n": 1, "p": [0, 0, 0], "q": [0, 0, 0, 1]})
@@ -291,7 +291,6 @@ def test_follow_does_nothing_when_off_or_still():
 
 def test_follow_turns_with_avatar():
     """Smooth-turning with the joystick swings a Local-anchored camera around you."""
-    import math
     from vrc_phone_camera.mapper import CameraPose
     from vrc_phone_camera.mathutil import q_axis_angle, q_conj, q_mul, q_rotate, yaw_deg
     from vrc_phone_camera.motion import Follower
@@ -319,3 +318,43 @@ def test_follow_turns_with_avatar():
     assert abs(cam.pos[0] - 1.0) < 0.05 and abs(cam.pos[2]) < 0.05
     assert abs(((yaw_deg(cam.rot) - 90) + 180) % 360 - 180) < 2
     assert abs(f.yaw - 90) < 2
+
+
+def test_query_fast_poll_reads_pose_and_movement():
+    """With our OSC port taken (e.g. by SlimeVR) and Follow on, read VRChat's
+    OSCQuery server quickly for the camera pose and avatar movement."""
+    import http.server
+    import json as _json
+    import threading
+    import time
+    from vrc_phone_camera.vrc_query import VRChatQuery
+
+    leaves = {
+        "/usercamera/Pose": [1.0, 2.0, 3.0, 0.0, 90.0, 0.0],
+        "/avatar/parameters/VelocityMagnitude": [2.5],
+        "/avatar/parameters/AngularY": [0.0],
+    }
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            v = leaves.get(self.path)
+            body = _json.dumps({"FULL_PATH": self.path, "VALUE": v} if v else {"CONTENTS": {}}).encode()
+            self.send_response(200 if v or self.path == "/usercamera" else 404)
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    got = []
+    q = VRChatQuery(got.append, fast=lambda: True, interval=10.0)
+    q.http_port = srv.server_address[1]
+    threading.Thread(target=q._poll, daemon=True).start()
+    time.sleep(0.6)
+    srv.shutdown()
+    fast = [v for v in got if "/avatar/parameters/VelocityMagnitude" in v]
+    assert len(fast) >= 5
+    assert fast[-1]["/avatar/parameters/VelocityMagnitude"] == 2.5
+    assert fast[-1]["/usercamera/Pose"] == [1.0, 2.0, 3.0, 0.0, 90.0, 0.0]

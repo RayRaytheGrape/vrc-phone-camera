@@ -1,5 +1,6 @@
 python-osc>=1.9
-aiortc>=1.10
+aiortc>=1.14,<1.18  # tested with 1.17.2; the encoder hooks use aiortc internals
+av>=14,<20
 aiohttp>=3.9
 numpy>=1.26
 SpoutGL>=0.1; sys_platform == "win32"

@@ -35,8 +35,12 @@ def flatten(node: dict, out: dict[str, Any] | None = None) -> dict[str, Any]:
 
 class VRChatQuery:
     def __init__(self, on_values: Callable[[dict[str, Any]], None],
-                 on_osc_port: Callable[[int], None] | None = None, interval: float = 1.0) -> None:
+                 on_osc_port: Callable[[int], None] | None = None, interval: float = 1.0,
+                 fast: Callable[[], bool] | None = None) -> None:
         self.on_values = on_values
+        # When fast() is true (another app holds our OSC port and Follow is on),
+        # also read the camera pose and avatar movement 20 times a second.
+        self.fast = fast
         self.on_osc_port = on_osc_port
         self.interval = interval
         self.http_port: int | None = None
@@ -90,12 +94,27 @@ class VRChatQuery:
         except Exception as e:  # noqa: BLE001 - VRChat may be starting up
             log.debug("HOST_INFO failed: %s", e)
 
+    FAST_PATHS = ("/usercamera/Pose", "/avatar/parameters/VelocityMagnitude", "/avatar/parameters/AngularY")
+
     def _poll(self) -> None:
         failures = 0
+        last_full = 0.0
         while True:
-            time.sleep(self.interval)
+            fast = bool(self.fast and self.fast())
+            time.sleep(0.05 if fast else self.interval)
             if not self.http_port:
                 continue
+            if fast and time.monotonic() - last_full < self.interval:
+                values = {}
+                for path in self.FAST_PATHS:
+                    try:
+                        flatten(self._get(path), values)
+                    except Exception:  # noqa: BLE001 - e.g. avatar without that parameter
+                        pass
+                if values:
+                    self.on_values(values)
+                continue
+            last_full = time.monotonic()
             try:
                 values = flatten(self._get("/usercamera"))
                 failures = 0

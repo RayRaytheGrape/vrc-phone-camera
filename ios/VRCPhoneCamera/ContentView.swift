@@ -509,7 +509,7 @@ struct ContentView: View {
                     Text("Switches the camera to Stream mode, turns on its video feed, and turns off Look-At-Me, Auto Level, Fly mode and Smoothing so they don't fight the phone. Keep the camera menu open in game.")
                 }
                 Section {
-                    Toggle("Follow my avatar (beta)", isOn: $followAvatar)
+                    Toggle("Follow my avi (beta)", isOn: $followAvatar)
                         .onChange(of: followAvatar) { _, v in link.setFollow(v) }
                 } header: { Text("Moving with the joystick") } footer: {
                     Text("In the VRChat camera menu, set Anchor to Local. The camera then keeps up when you move or turn with the joystick. Walking for real already works without this. If the camera ends up off, tap Calibrate.")

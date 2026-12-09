@@ -77,7 +77,7 @@ class Recorder:
 
 
 class Follower:
-    """Experimental "follow my avatar" for joystick movement.
+    """Experimental "follow my avi" for joystick movement.
 
     VRChat's OSC only places the camera in world space and never says where the
     avatar is. But with the VRChat camera's Anchor set to **Local**, VRChat itself

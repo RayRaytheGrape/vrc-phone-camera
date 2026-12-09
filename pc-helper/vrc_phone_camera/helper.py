@@ -80,6 +80,7 @@ class Helper:
         self.last_sent_time = 0.0
         self.target_moved_time = 0.0
         self.pose_bias = (0.0, 0.0, 0.0)  # VRChat may report the camera slightly off from where we set it
+        self.osc_listening = False          # False if another app (e.g. SlimeVR) owns our OSC port
         self.follower = Follower()          # experimental: follow joystick movement (camera Anchor = Local)
         self.avatar_speed = (0.0, 0.0)      # (m/s, time) from VRChat's VelocityMagnitude
         self.avatar_turn = (0.0, 0.0)       # (AngularY, time)
@@ -110,6 +111,11 @@ class Helper:
 
     def on_query_values(self, values: dict) -> None:
         """Live values read from VRChat's OSCQuery server."""
+        if not self.osc_listening:
+            for name in ("VelocityMagnitude", "AngularY"):
+                v = values.get("/avatar/parameters/" + name)
+                if isinstance(v, (int, float)):
+                    self.on_avatar_param(name, v)
         pose = values.get("/usercamera/Pose")
         if isinstance(pose, list):
             decoded = self.codec.decode(pose)
@@ -192,6 +198,7 @@ class Helper:
                         self.args.listen_port)
             return
         threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.osc_listening = True
         log.info("Listening for VRChat on 127.0.0.1:%d", self.args.listen_port)
 
     def send_pose(self, pose: CameraPose) -> None:
@@ -714,7 +721,8 @@ def main() -> None:
     log.info("This PC's IP (if the phone doesn't find it automatically): %s", local_ip())
     _zc = advertise(args)  # keep a reference so it stays registered
     from .vrc_query import VRChatQuery
-    VRChatQuery(helper.on_query_values, helper.set_vrc_port).start()
+    VRChatQuery(helper.on_query_values, helper.set_vrc_port,
+                fast=lambda: not helper.osc_listening and helper.follower.enabled).start()
 
     if args.video == "off":
         threading.Event().wait()
