@@ -429,6 +429,7 @@ public static class PhoneCamSetup
         void Bad(string s) { ok = false; sb.AppendLine("✗ " + s); }
 
         var root = desc.transform;
+        sb.AppendLine("Avatar uses: " + Tools(root));
         var prop = FindProp(root);
         if (prop == null) Bad("No \"PhoneCam\" object found.");
         else
@@ -474,11 +475,29 @@ public static class PhoneCamSetup
         if (HasToggle(desc.expressionsMenu, 0)) Good("\"Phone Cam\" menu toggle found.");
         else sb.AppendLine("• No menu toggle linked (optional). The prop still shows automatically while filming.");
 
+        if (UsesBuildTools(root))
+            sb.AppendLine("• VRCFury/Modular Avatar add their own parameters and menu items when you upload, so the bit count above is before theirs. " +
+                          "If you go over 256, the SDK refuses the upload and says so (nothing breaks). Test in Play mode with Gesture Manager to see the final result.");
+
         sb.AppendLine(ok ? "\nAll good to upload." : "\nFix the ✗ items before uploading.");
         return sb.ToString();
     }
 
     // ------------------------------------------------------------------ helpers
+
+    /// Which non-destructive build tools are on the avatar, found by component namespace
+    /// so this script compiles whether or not they're installed.
+    static string Tools(Transform root)
+    {
+        var found = new List<string>();
+        var types = root.GetComponentsInChildren<Component>(true)
+            .Where(c => c != null).Select(c => c.GetType().FullName ?? "").Distinct().ToList();
+        if (types.Any(t => t.StartsWith("VF."))) found.Add("VRCFury");
+        if (types.Any(t => t.StartsWith("nadena.dev.modular_avatar"))) found.Add("Modular Avatar");
+        return found.Count == 0 ? "neither VRCFury nor Modular Avatar (plain setup)" : string.Join(" + ", found);
+    }
+
+    static bool UsesBuildTools(Transform root) => !Tools(root).StartsWith("neither");
 
     static string EnsureFolder(string path)
     {

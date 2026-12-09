@@ -29,7 +29,13 @@ What the tool does:
 
 It's safe to run again (for example after you move the prop or update the script): it rebuilds its own layer and leaves everything else alone. **Remove From Selected Avatar** takes it all back out. Ctrl+Z also undoes it.
 
-**Modular Avatar / VRCFury:** the tool edits the FX controller and menu on your Avatar Descriptor directly. Modular Avatar and VRCFury merge their own stuff into those at build time, so the two work side by side. Just don't put the `PhoneCam` prop inside an outfit or prefab that MA/VRCFury moves around, keep it under the avatar's own right hand bone.
+**Not sure if your avatar uses VRCFury or Modular Avatar?** Run **Check Selected Avatar**: the first line says "Avatar uses: VRCFury", "Modular Avatar", both, or "neither (plain setup)". The tool works the same in all of these cases:
+
+- **Plain (neither):** everything goes straight into your FX controller and menu. What you see is what uploads.
+- **VRCFury or Modular Avatar:** the tool edits the FX controller, menu and parameters on your Avatar Descriptor. When you upload (or press Play), VRCFury/MA *add* their own layers, toggles and parameters on top of those. They don't remove ours, so the two work side by side.
+  - Keep the `PhoneCam` prop under the avatar's own right hand bone, not inside an outfit prefab.
+  - Their extra parameters aren't counted until upload. If the total ever went over 256 bits, the SDK would refuse the upload with a message (nothing breaks). Ours only add 2.
+  - Both tools also run when you press Play, so testing with Gesture Manager shows the final merged avatar.
 
 ## Test before uploading (so you don't have to reupload)
 
