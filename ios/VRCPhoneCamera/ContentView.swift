@@ -42,6 +42,9 @@ struct ContentView: View {
     @State var focus = 1.5
 
     @State var tracking = true
+    @State var pcSession = ""           // changes when the PC app restarts
+    @State var lastSettingsPush = Date.distantPast
+    @State var wasCalibrated = false
     @State var showSettings = false
     @State var showControls = false
     @State var showPhoto = false
@@ -92,6 +95,7 @@ struct ContentView: View {
             tracker = t
             volumeShutter.onPress = { shoot() }
             if volumeFallback { volumeShutter.start() }
+            link.onStatus = { checkStatus($0) }
         }
     }
 
@@ -254,7 +258,8 @@ struct ContentView: View {
                 burst = burst == 1 ? 3 : burst == 3 ? 5 : 1
             }
             RoundIcon(system: "arrow.triangle.2.circlepath.camera", tint: selfie ? .yellow : .white) { toggleSelfie() }
-            RoundIcon(system: portrait ? "rectangle.portrait.rotate" : "rectangle.landscape.rotate") { togglePortrait() }
+            // Shows what tapping switches TO, not the current mode.
+            RoundIcon(system: portrait ? "rectangle.landscape.rotate" : "rectangle.portrait.rotate") { togglePortrait() }
             RoundIcon(system: tracking ? "location.fill" : "location.slash", tint: tracking ? .white : .orange) {
                 tracking.toggle()
                 link.setTracking(tracking)
@@ -405,6 +410,40 @@ struct ContentView: View {
         let v = info?["CFBundleShortVersionString"] as? String ?? "1.0"
         let b = info?["CFBundleVersion"] as? String
         return b.map { "\(v) (\($0))" } ?? v
+    }
+
+    /// Keep the PC's settings in step with the phone's. If the PC app restarted,
+    /// send everything again (and re-calibrate if we were calibrated). If a setting
+    /// got lost on the way (Wi-Fi), the next status shows it and we resend.
+    func checkStatus(_ msg: [String: Any]) {
+        let pcCalibrated = msg["calibrated"] as? Bool ?? false
+        if let session = msg["session"] as? String, session != pcSession {
+            let restarted = !pcSession.isEmpty
+            pcSession = session
+            pushSettings()
+            lastSettingsPush = Date()
+            if restarted && wasCalibrated && !pcCalibrated {
+                link.calibrate()
+                link.show("PC app restarted: re-calibrated")
+            }
+            return
+        }
+        wasCalibrated = pcCalibrated
+        if Date().timeIntervalSince(lastSettingsPush) > 3 && settingsDiffer(msg) {
+            pushSettings()
+            lastSettingsPush = Date()
+        }
+    }
+
+    func settingsDiffer(_ m: [String: Any]) -> Bool {
+        func num(_ k: String, _ v: Double) -> Bool { (m[k] as? Double).map { abs($0 - v) > 0.001 } ?? false }
+        func flag(_ k: String, _ v: Bool) -> Bool { (m[k] as? Bool).map { $0 != v } ?? false }
+        return num("scale", scale) || num("smooth", smoothing) || num("height", heightOffset)
+            || flag("selfie", selfie) || flag("level", levelHorizon) || flag("height_lock", heightLock)
+            || flag("follow", followAvatar) || flag("tracking", tracking)
+            || flag("chatbox_status", chatboxStatus) || flag("auto_setup", autoSetup)
+            || flag("landscape", !portrait)
+            || ((m["video_quality"] as? String).map { $0 != videoQuality } ?? false)
     }
 
     func pushSettings() {

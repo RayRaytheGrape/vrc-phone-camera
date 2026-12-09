@@ -404,6 +404,7 @@ def test_stale_toggle_report_does_not_flip_it_back():
     h = object.__new__(Helper)
     h.vrc, h.mapper = FakeOSC(), FakeMapper()
     h.cam_flags, h.cam_state, h.toggle_sent = {}, {"Mode": 2, "Streaming": True}, {}
+    h.pending_toggles = {}
     h.zoom_target, h.zoom_sent_time = None, 0.0
     h.auto_setup, h.phone_addr, h.video_opts = True, None, None
     h.status = lambda *a, **k: None
@@ -413,3 +414,28 @@ def test_stale_toggle_report_does_not_flip_it_back():
     h.update_cam_state({"Flying": True})      # stale report a moment later
     h.update_cam_state({"Flying": True})
     assert h.vrc.sent.count("/usercamera/Flying") == 1
+
+
+def test_orientation_only_sent_when_different():
+    """OrientationIsLandscape is a toggle: re-sending the phone's setting on every
+    reconnect used to flip VRChat to the wrong orientation."""
+    from vrc_phone_camera.helper import Helper
+
+    class FakeOSC:
+        def __init__(self):
+            self.sent = []
+
+        def send_message(self, addr, v):
+            self.sent.append((addr, v))
+
+    h = object.__new__(Helper)
+    h.vrc = FakeOSC()
+    h.cam_flags, h.cam_state, h.toggle_sent, h.pending_toggles = {}, {}, {}, {}
+    h.set_toggle("OrientationIsLandscape", True)          # VRChat's value unknown yet: wait
+    assert h.vrc.sent == []
+    h.cam_flags["OrientationIsLandscape"] = True
+    h.set_toggle("OrientationIsLandscape", True)          # already right: don't flip it
+    assert h.vrc.sent == []
+    h.set_toggle("OrientationIsLandscape", False)         # different: send once
+    h.set_toggle("OrientationIsLandscape", False)
+    assert h.vrc.sent == [("/usercamera/OrientationIsLandscape", False)]

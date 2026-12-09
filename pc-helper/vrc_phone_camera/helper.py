@@ -81,6 +81,11 @@ class Helper:
         self.target_moved_time = 0.0
         self.pose_bias = (0.0, 0.0, 0.0)  # VRChat may report the camera slightly off from where we set it
         self.toggle_sent: dict[str, float] = {}  # when we last flipped each VRChat toggle
+        self.pending_toggles: dict[str, bool] = {}  # wanted, waiting to learn VRChat's current value
+        self.session = os.urandom(4).hex()   # changes each start, so the phone knows to resend settings
+        self.pending_recal = False
+        self.video_quality = "sharp"
+        self.want_landscape: bool | None = None
         self.zoom_target: float | None = None
         self.zoom_now: float | None = None
         self.zoom_sent_time = 0.0
@@ -183,6 +188,8 @@ class Helper:
             if self.cam_state.get(name) != v:
                 self.cam_state[name] = v
                 changed[name] = v
+        for name in [n for n in self.pending_toggles if n in self.cam_flags]:
+            self.set_toggle(name, self.pending_toggles[name])
         if changed:
             self.send_phone({"t": "cam", "state": changed})
             # Camera opened in another mode (VRChat opens in Photo): switch it for the phone.
@@ -243,6 +250,12 @@ class Helper:
             "follow": self.follower.enabled,
             "height_lock": self.want_height_lock,
             "height": self.height_offset,
+            "smooth": round(self.smoother.strength, 3),
+            "chatbox_status": self.chatbox_status,
+            "auto_setup": self.auto_setup,
+            "landscape": self.want_landscape,
+            "video_quality": self.video_quality,
+            "session": self.session,
             "note": note,
         })
 
@@ -260,6 +273,10 @@ class Helper:
             p, q = tuple(msg["p"]), tuple(msg["q"])
             prev = self.last_phone_pose
             self.last_phone_pose = (p, q)
+            if self.pending_recal:
+                self.pending_recal = False
+                self.calibrate()
+                return
             # ARKit sometimes re-finds its place and the position jumps. At 60 Hz a
             # real hand can't move 30 cm between frames, so treat that as a glitch.
             if prev and self.last_target_pos and sum((a - b) ** 2 for a, b in zip(p, prev[0])) > 0.09:
@@ -288,9 +305,11 @@ class Helper:
             threading.Thread(target=self.capture, args=(delay, bool(msg.get("chatbox")), burst), daemon=True).start()
         elif t == "level":
             self.level_horizon = bool(msg["v"])
-        elif t == "video_quality" and self.video_opts:
+        elif t == "video_quality":
             # "fast": 720p, less to encode and send, so lower delay on weak Wi-Fi.
-            self.video_opts.box = (1280, 720) if msg.get("v") == "fast" else None
+            self.video_quality = "fast" if msg.get("v") == "fast" else "sharp"
+            if self.video_opts:
+                self.video_opts.box = (1280, 720) if self.video_quality == "fast" else None
         elif t == "follow":
             self.set_follow(bool(msg["v"]))
         elif t == "height":
@@ -333,13 +352,19 @@ class Helper:
             self.handle_rec(str(msg.get("v")))
         elif t == "orientation":
             landscape = bool(msg["landscape"])
-            self.vrc.send_message("/usercamera/OrientationIsLandscape", landscape)
+            self.want_landscape = landscape
+            # A toggle: sending it flips it, so only send when VRChat's is different.
+            self.set_toggle("OrientationIsLandscape", landscape)
             if self.video_opts:
                 self.video_opts.portrait = not landscape
         elif t == "ping":
             self.status()
         elif t == "hello":
             self.last_seq = -1  # the phone app (re)started and counts from 1 again
+            # A restarted phone app has a new ARKit space, so the old calibration
+            # would throw the camera somewhere else. Re-anchor on its first pose,
+            # where the camera is now (no jump).
+            self.pending_recal = self.mapper.calibrated
             log.info("Phone connected from %s", self.phone_addr[0] if self.phone_addr else "?")
             self.status("connected")
             if self.auto_setup:
@@ -396,14 +421,21 @@ class Helper:
                 self.update_avatar_active(force_off=True)
             elif not silent and self.avatar_active_sent is False and self.mapper.calibrated and self.tracking:
                 self.update_avatar_active()
-            self.step_zoom(interval)
-            with self.lock:
-                target, age = self.target, time.perf_counter() - self.target_time
-            if target is None or self.playing or not self.tracking or age > 1.0:
-                continue  # phone quiet: leave the camera alone
-            out = self.smoother(target)
-            self.recorder.add(out)
-            self.send_pose(out)
+            try:
+                self.output_tick(interval)
+            except Exception:  # noqa: BLE001 - keep driving the camera no matter what
+                log.exception("Camera update failed")
+                time.sleep(0.5)
+
+    def output_tick(self, interval: float) -> None:
+        self.step_zoom(interval)
+        with self.lock:
+            target, age = self.target, time.perf_counter() - self.target_time
+        if target is None or self.playing or not self.tracking or age > 1.0:
+            return  # phone quiet: leave the camera alone
+        out = self.smoother(target)
+        self.recorder.add(out)
+        self.send_pose(out)
 
     def step_zoom(self, dt: float) -> None:
         goal = self.zoom_target
@@ -493,6 +525,21 @@ class Helper:
         if fixed:
             self.status("Turned off " + ", ".join(fixed) + " so it doesn't fight the phone")
 
+    def set_toggle(self, name: str, want: bool) -> None:
+        """Make a VRChat camera toggle match `want`. Toggles flip when sent, so
+        send only if VRChat's current value is known and different."""
+        have = self.cam_flags.get(name)
+        if have is None:
+            self.pending_toggles[name] = want  # applied once VRChat tells us its value
+            return
+        self.pending_toggles.pop(name, None)
+        now = time.perf_counter()
+        if have != want and now - self.toggle_sent.get(name, -10.0) > 2.5:
+            self.vrc.send_message(f"/usercamera/{name}", want)
+            self.toggle_sent[name] = now
+            self.cam_flags[name] = want
+            self.cam_state[name] = want
+
     def warn_fighting(self) -> None:
         if self.auto_setup:
             return self.ensure_camera_ready()
@@ -573,13 +620,16 @@ class Helper:
         while True:
             try:
                 data, addr = self.sock.recvfrom(4096)
-            except ConnectionResetError:  # Windows reports ICMP errors here
+            except OSError:  # Windows reports ICMP errors here (phone app closed)
+                time.sleep(0.01)
                 continue
             self.phone_addr = addr
             try:
                 self.handle_phone(json.loads(data))
             except (ValueError, KeyError, TypeError) as e:
                 log.warning("bad message %r: %s", data[:80], e)
+            except Exception:  # noqa: BLE001 - never let one bad moment stop the phone link
+                log.exception("Error handling %r", data[:80])
 
     # ---------- photo transfer ----------
     def start_photo_server(self) -> None:

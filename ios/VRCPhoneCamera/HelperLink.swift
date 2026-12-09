@@ -25,6 +25,8 @@ final class HelperLink: ObservableObject {
     @Published var cam: [String: Any] = [:]
     @Published var camRevision = 0
     var cameraMode: Int? { cam["Mode"] as? Int }
+    /// Called with every status from the PC, so the app can check its settings match.
+    var onStatus: (([String: Any]) -> Void)?
 
     private var conn: NWConnection?
     private var browser: NWBrowser?
@@ -74,6 +76,9 @@ final class HelperLink: ObservableObject {
     /// Called when the app comes back to the foreground.
     func wake() {
         lastReconnect = .distantPast
+        // Coming back from the background: ARKit may have restarted, so let the PC
+        // re-anchor where the camera is now instead of jumping.
+        send(["t": "hello"])
         tick()
     }
 
@@ -203,6 +208,7 @@ final class HelperLink: ObservableObject {
             playing = msg["playing"] as? Bool ?? false
             clipSeconds = msg["clip"] as? Double ?? 0
             if let n = msg["note"] as? String, !n.isEmpty { show(n) }
+            onStatus?(msg)
         case "cam":
             if let state = msg["state"] as? [String: Any] {
                 cam.merge(state) { _, new in new }

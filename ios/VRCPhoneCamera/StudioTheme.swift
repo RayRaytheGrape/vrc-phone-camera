@@ -218,8 +218,9 @@ extension ContentView {
                             burst = burst == 1 ? 3 : burst == 3 ? 5 : 1
                         }
                         tile("arrow.triangle.2.circlepath.camera", "Selfie", on: selfie) { toggleSelfie() }
-                        tile(portrait ? "rectangle.portrait.rotate" : "rectangle.landscape.rotate",
-                             portrait ? "Portrait" : "Landscape") { togglePortrait() }
+                        // Shows what tapping switches TO, not the current mode.
+                        tile(portrait ? "rectangle.landscape.rotate" : "rectangle.portrait.rotate",
+                             portrait ? "Landscape" : "Portrait") { togglePortrait() }
                         tile(link.recording ? "stop.fill" : "record.circle", link.recording ? "Stop" : "Record Move",
                              on: link.recording) { link.rec(link.recording ? "stop" : "start") }
                         tile(link.playing ? "stop.fill" : "play.fill",
