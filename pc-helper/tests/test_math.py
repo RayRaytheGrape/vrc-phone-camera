@@ -238,3 +238,84 @@ def test_loss_controller_steps():
     assert cap == 5_280_000                         # then creeps back up
     assert LossController.step(lo, 0.5, 0, lo, hi)[0] == lo
     assert LossController.step(hi, 0.0, 9, lo, hi)[0] == hi
+
+
+def _simulate_local_anchor(phone_vel, avatar_vel, turn_rate=0.0, secs=2.0, enabled=True):
+    """VRChat with Anchor=Local: each 90 Hz frame applies our newest pose (as an
+    offset from the player), then the player moves and the camera moves along."""
+    from vrc_phone_camera.mapper import CameraPose
+    from vrc_phone_camera.motion import Follower
+    f = Follower()
+    f.enabled = enabled
+    ident = (0.0, 0.0, 0.0, 1.0)
+    player = [0.0, 0.0, 0.0]
+    offset = None
+    pending = None
+    t, next_send, cam = 0.0, 0.0, None
+    while t < secs:
+        if t >= next_send:  # our 60 Hz sender
+            out = CameraPose((1.0 + phone_vel * t, 1.5, 0.0), ident)
+            world = f.apply(out)
+            f.record(world, t)
+            pending = world
+            next_send += 1 / 60
+        if pending is not None:  # VRChat applies it at frame start
+            offset = [pending.pos[i] - player[i] for i in range(3)]
+            pending = None
+        player[2] += avatar_vel / 90  # joystick forward (+Z)
+        cam = CameraPose(tuple(player[i] + offset[i] for i in range(3)), ident)
+        f.update(cam, (0.0, 0.0, 0.0), t + 0.002, abs(avatar_vel), turn_rate, abs(phone_vel))
+        t += 1 / 90
+    return f, cam, player
+
+
+def test_follow_keeps_up_with_joystick():
+    f, cam, player = _simulate_local_anchor(phone_vel=0.0, avatar_vel=3.0)
+    assert abs(cam.pos[2] - player[2]) < 0.1   # camera stayed with the avatar (~6 m)
+    assert abs(f.t[2] - player[2]) < 0.1
+    assert abs(cam.pos[0] - 1.0) < 1e-6        # nothing sideways
+
+
+def test_follow_ignores_real_walking():
+    # Walking for real moves the phone too: that's already in the phone's pose.
+    f, _, _ = _simulate_local_anchor(phone_vel=1.0, avatar_vel=1.0)
+    assert f.t == (0.0, 0.0, 0.0)
+
+
+def test_follow_does_nothing_when_off_or_still():
+    f, cam, player = _simulate_local_anchor(phone_vel=0.0, avatar_vel=3.0, enabled=False)
+    assert f.t == (0.0, 0.0, 0.0)
+    f, _, _ = _simulate_local_anchor(phone_vel=0.0, avatar_vel=0.0)
+    assert f.t == (0.0, 0.0, 0.0)
+
+
+def test_follow_turns_with_avatar():
+    """Smooth-turning with the joystick swings a Local-anchored camera around you."""
+    import math
+    from vrc_phone_camera.mapper import CameraPose
+    from vrc_phone_camera.mathutil import q_axis_angle, q_conj, q_mul, q_rotate, yaw_deg
+    from vrc_phone_camera.motion import Follower
+    f = Follower()
+    f.enabled = True
+    ident = (0.0, 0.0, 0.0, 1.0)
+    pyaw = 0.0           # player heading, degrees
+    local = None         # camera pose in the player's frame (player at origin)
+    pending, t, next_send = None, 0.0, 0.0
+    while t < 2.0:
+        if t >= next_send:
+            world = f.apply(CameraPose((0.0, 1.5, 1.0), ident))  # phone held 1 m in front
+            f.record(world, t)
+            pending, next_send = world, next_send + 1 / 60
+        qp = q_axis_angle((0, 1, 0), pyaw)
+        if pending is not None:
+            local = (q_rotate(q_conj(qp), pending.pos), q_mul(q_conj(qp), pending.rot))
+            pending = None
+        pyaw += 45 / 90
+        qp = q_axis_angle((0, 1, 0), pyaw)
+        cam = CameraPose(q_rotate(qp, local[0]), q_mul(qp, local[1]))
+        f.update(cam, (0.0, 0.0, 0.0), t + 0.002, 0.0, 1.0, 0.0)
+        t += 1 / 90
+    # Turned 90 degrees: camera should be at the player's new front (+X) and facing that way.
+    assert abs(cam.pos[0] - 1.0) < 0.05 and abs(cam.pos[2]) < 0.05
+    assert abs(((yaw_deg(cam.rot) - 90) + 180) % 360 - 180) < 2
+    assert abs(f.yaw - 90) < 2

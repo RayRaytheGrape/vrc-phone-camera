@@ -28,6 +28,7 @@ struct ContentView: View {
     @AppStorage("heightOffset") var heightOffset = 0.0
     @AppStorage("theme") var theme = "studio"
     @AppStorage("autoSetup") var autoSetup = true
+    @AppStorage("followAvatar") var followAvatar = false
     @Environment(\.scenePhase) var scenePhase   // "studio" (VRChat-style) or "classic"
 
     // Camera values (VRChat defaults)
@@ -405,6 +406,7 @@ struct ContentView: View {
         link.setHeightLock(heightLock)
         link.setHeightOffset(heightOffset)
         link.setAutoSetup(autoSetup)
+        link.setFollow(followAvatar)
         link.setTracking(tracking)
     }
 
@@ -505,6 +507,12 @@ struct ContentView: View {
                         .onChange(of: autoSetup) { _, v in link.setAutoSetup(v) }
                 } header: { Text("VRChat camera") } footer: {
                     Text("Switches the camera to Stream mode, turns on its video feed, and turns off Look-At-Me, Auto Level, Fly mode and Smoothing so they don't fight the phone. Keep the camera menu open in game.")
+                }
+                Section {
+                    Toggle("Follow my avatar (beta)", isOn: $followAvatar)
+                        .onChange(of: followAvatar) { _, v in link.setFollow(v) }
+                } header: { Text("Moving with the joystick") } footer: {
+                    Text("In the VRChat camera menu, set Anchor to Local. The camera then keeps up when you move or turn with the joystick. Walking for real already works without this. If the camera ends up off, tap Calibrate.")
                 }
                 Section("In game") {
                     Toggle("Photo countdown in chatbox", isOn: $chatbox)

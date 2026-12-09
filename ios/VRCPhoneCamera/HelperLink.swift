@@ -157,6 +157,7 @@ final class HelperLink: ObservableObject {
     func setMode(_ mode: Int) { send(["t": "mode", "v": mode]) }
     func setHeightOffset(_ v: Double) { send(["t": "height", "v": v]) }
     func setAutoSetup(_ on: Bool) { send(["t": "auto_setup", "v": on]) }
+    func setFollow(_ on: Bool) { send(["t": "follow", "v": on]) }
     func setZoom(_ v: Double) { send(["t": "zoom", "v": v]) }
     func setTracking(_ on: Bool) { send(["t": "tracking", "v": on]) }
     func set(_ key: String, _ v: Double) { send(["t": "set", "key": key, "v": v]) }

@@ -5,7 +5,7 @@ from __future__ import annotations
 import time
 
 from .mapper import CameraPose
-from .mathutil import Quat, Vec3, lerp3, q_norm, q_slerp
+from .mathutil import Quat, Vec3, lerp3, q_axis_angle, q_mul, q_norm, q_rotate, q_slerp, yaw_deg
 
 
 class Smoother:
@@ -74,3 +74,86 @@ class Recorder:
     @property
     def duration(self) -> float:
         return self.path[-1][0] if self.path else 0.0
+
+
+class Follower:
+    """Experimental "follow my avatar" for joystick movement.
+
+    VRChat's OSC only places the camera in world space and never says where the
+    avatar is. But with the VRChat camera's Anchor set to **Local**, VRChat itself
+    carries the camera along when you move. Each pose VRChat reports back is then
+    "the pose we sent + how far you moved since". We keep that difference as a
+    follow transform (a heading turn plus an offset) and apply it to every pose we
+    send, so the camera keeps up with you.
+
+    Every sent pose remembers the follow transform it was sent with, and a report
+    sets the transform to (that one + the measured move). So repeated or late
+    reports never count the same movement twice.
+
+    Moves are only taken while the avatar is moving or turning (VRChat's
+    VelocityMagnitude/AngularY) and the phone itself is nearly still compared to
+    the avatar. Real walking moves the phone too, so it's already in the phone's
+    pose and must not be added again. Anything doubtful is skipped: the worst case
+    is the camera falling a bit behind (tap Calibrate), never running away.
+    With the Anchor on World, reports match what we send and nothing changes.
+    """
+
+    def __init__(self) -> None:
+        self.enabled = False
+        self.yaw = 0.0
+        self.t: Vec3 = (0.0, 0.0, 0.0)
+        self.sent: list[tuple[float, CameraPose, float, Vec3]] = []  # (time, world pose, yaw, t)
+
+    def reset(self) -> None:
+        self.yaw, self.t = 0.0, (0.0, 0.0, 0.0)
+        self.sent.clear()
+
+    def apply(self, pose: CameraPose) -> CameraPose:
+        if not self.enabled or (self.yaw == 0.0 and self.t == (0.0, 0.0, 0.0)):
+            return pose
+        qy = q_axis_angle((0, 1, 0), self.yaw)
+        p = q_rotate(qy, pose.pos)
+        return CameraPose((p[0] + self.t[0], p[1] + self.t[1], p[2] + self.t[2]), q_norm(q_mul(qy, pose.rot)))
+
+    def record(self, world: CameraPose, now: float) -> None:
+        self.sent.append((now, world, self.yaw, self.t))
+        cutoff = now - 0.3
+        while self.sent and self.sent[0][0] < cutoff:
+            self.sent.pop(0)
+
+    def update(self, reported: CameraPose, bias: Vec3, now: float,
+               avatar_speed: float, avatar_turn: float, phone_speed: float) -> bool:
+        """Feed one pose reported by VRChat. Returns True if the transform changed."""
+        if not self.enabled or not self.sent:
+            return False
+        moving = avatar_speed > 0.15 or abs(avatar_turn) > 0.05
+        if not moving or phone_speed > 0.5 * max(avatar_speed, 0.3):
+            return False
+        rep = tuple(c - b for c, b in zip(reported.pos, bias))
+        # Match the report to the sent pose it's closest to (VRChat may not have
+        # applied our newest one yet). Picking the closest can only under-count.
+        best = None
+        for ts, world, yaw0, t0 in self.sent:
+            if now - ts > 0.3:
+                continue
+            d = (rep[0] - world.pos[0], rep[1] - world.pos[1], rep[2] - world.pos[2])
+            n = d[0] * d[0] + d[1] * d[1] + d[2] * d[2]
+            if best is None or n < best[0]:
+                best = (n, d, world, yaw0, t0)
+        if best is None:
+            return False
+        n, d, world, yaw0, t0 = best
+        if n > 0.6 * 0.6:
+            return False  # a jump (respawn, teleport, camera grabbed): don't follow it
+        dy = (yaw_deg(reported.rot) - yaw_deg(world.rot) + 180) % 360 - 180
+        if abs(dy) > 25:
+            dy = 0.0
+        if n < 1e-6 and abs(dy) < 0.05:
+            return False
+        # New transform = (turn dy around the sent position, then shift d) after the old one.
+        qd = q_axis_angle((0, 1, 0), dy)
+        rel = (t0[0] - world.pos[0], t0[1] - world.pos[1], t0[2] - world.pos[2])
+        r = q_rotate(qd, rel)
+        self.t = (r[0] + world.pos[0] + d[0], r[1] + world.pos[1] + d[1], r[2] + world.pos[2] + d[2])
+        self.yaw = yaw0 + dy
+        return True

@@ -94,8 +94,9 @@ cd ios && xcodegen && open VRCPhoneCamera.xcodeproj
 5. The sliders button opens brightness, blur, focus, zoom, steadiness and movement scale.
 6. ⏺ records a move, ▶ replays it smoothly. Live tracking resumes where the move ends.
 7. The location button pauses tracking so you can reposition yourself; Calibrate again to continue.
+8. **Follow my avatar (beta)**, in Settings: set the VRChat camera's **Anchor** to **Local**, then turn this on. The camera keeps up when you move or turn with the joystick. It works by reading back how far VRChat carried the camera along, and it only counts movement while your avatar is moving and the phone is fairly still, so real walking isn't counted twice. It needs the PC app to receive VRChat's OSC (port 9001).
 
 ## Known limits
 
 - VRChat only accepts camera OSC while the camera menu is open ([bug report](https://vrchat.canny.io/bug-reports/p/camera-osc-does-not-work-unless-camera-ui-is-open)).
-- Camera positions are world space only, so calibration is needed ([feature request](https://vrchat.canny.io/feature-requests/p/new-osc-camera-endpoints-local-global-coordinates-anchor-mode)). Recalibrate after moving your avatar far.
+- Camera positions are world space only, so calibration is needed ([feature request](https://vrchat.canny.io/feature-requests/p/new-osc-camera-endpoints-local-global-coordinates-anchor-mode)). Recalibrate after moving your avatar far, or try Follow my avatar (beta).

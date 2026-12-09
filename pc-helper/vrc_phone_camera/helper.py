@@ -27,7 +27,7 @@ from pythonosc import dispatcher, osc_server, udp_client
 
 from .mapper import CameraPose, PoseCodec, PoseMapper
 from .mathutil import q_axis_angle, q_from_unity_euler, q_mul, q_to_unity_euler
-from .motion import Recorder, Smoother, smooth_path
+from .motion import Follower, Recorder, Smoother, smooth_path
 
 PHOTO_EXTS = {".png", ".jpg", ".jpeg"}
 # Camera settings mirrored to the phone so its controls show the real values.
@@ -80,6 +80,11 @@ class Helper:
         self.last_sent_time = 0.0
         self.target_moved_time = 0.0
         self.pose_bias = (0.0, 0.0, 0.0)  # VRChat may report the camera slightly off from where we set it
+        self.follower = Follower()          # experimental: follow joystick movement (camera Anchor = Local)
+        self.avatar_speed = (0.0, 0.0)      # (m/s, time) from VRChat's VelocityMagnitude
+        self.avatar_turn = (0.0, 0.0)       # (AngularY, time)
+        self.phone_speed = 0.0              # m/s of the phone-driven target, smoothed
+        self.last_speed_sample: tuple[float, tuple] | None = None
         self.auto_setup = True              # put the VRChat camera in the right state automatically
         self.last_phone_packet = 0.0
         self.avatar_active_sent: bool | None = None
@@ -112,11 +117,32 @@ class Helper:
                 self.set_reported_pose(decoded)
         self.update_cam_state({k.rsplit("/", 1)[-1]: v for k, v in values.items() if k.startswith("/usercamera/")})
 
+    def on_avatar_param(self, address: str, *values) -> None:
+        if not values or not isinstance(values[0], (int, float)):
+            return
+        v = (float(values[0]), time.perf_counter())
+        if address.endswith("VelocityMagnitude"):
+            self.avatar_speed = v
+        else:
+            self.avatar_turn = v
+
+    def avatar_motion(self, now: float) -> tuple[float, float]:
+        # VRChat sends these when they change; a stale value means we missed the stop.
+        speed = self.avatar_speed[0] if now - self.avatar_speed[1] < 1.0 else 0.0
+        turn = self.avatar_turn[0] if now - self.avatar_turn[1] < 1.0 else 0.0
+        return speed, turn
+
     def set_reported_pose(self, pose: CameraPose) -> None:
         now = time.perf_counter()
         with self.lock:
             self.cam_pose = pose
             sent = self.last_sent
+            speed, turn = self.avatar_motion(now)
+            if self.follower.enabled and self.mapper.calibrated and self.tracking:
+                if self.follower.update(pose, self.pose_bias, now, speed, turn, self.phone_speed):
+                    return
+            if speed > 0.15 or abs(turn) > 0.05:
+                return  # avatar moving: differences now are movement, not a fixed offset
             # Learn any fixed offset between what we send and what VRChat reports,
             # but only while the camera is holding still (no lag from movement).
             if sent and now - self.last_sent_time < 0.5 and now - self.target_moved_time > 0.7:
@@ -156,6 +182,8 @@ class Helper:
     def start_osc_listener(self) -> None:
         d = dispatcher.Dispatcher()
         d.map("/usercamera/*", self.on_vrc)
+        d.map("/avatar/parameters/VelocityMagnitude", self.on_avatar_param)
+        d.map("/avatar/parameters/AngularY", self.on_avatar_param)
         try:
             server = osc_server.ThreadingOSCUDPServer(("127.0.0.1", self.args.listen_port), d)
         except OSError:
@@ -167,9 +195,14 @@ class Helper:
         log.info("Listening for VRChat on 127.0.0.1:%d", self.args.listen_port)
 
     def send_pose(self, pose: CameraPose) -> None:
+        now = time.perf_counter()
+        with self.lock:
+            pose = self.follower.apply(pose)
+            if self.follower.enabled:
+                self.follower.record(pose, now)
         self.vrc.send_message("/usercamera/Pose", self.codec.encode(pose))
         self.last_sent = pose
-        self.last_sent_time = time.perf_counter()
+        self.last_sent_time = now
 
     # ---------- phone <-> app ----------
     def send_phone(self, msg: dict) -> None:
@@ -188,6 +221,7 @@ class Helper:
             "scale": self.mapper.scale,
             "selfie": self.selfie,
             "level": self.level_horizon,
+            "follow": self.follower.enabled,
             "height_lock": self.want_height_lock,
             "height": self.height_offset,
             "note": note,
@@ -226,6 +260,7 @@ class Helper:
                         self.target_moved_time = now
                     self.target = new_target
                     self.target_time = now
+                    self.track_phone_speed(new_target, now)
         elif t == "calibrate":
             self.calibrate()
         elif t == "capture":
@@ -234,6 +269,8 @@ class Helper:
             threading.Thread(target=self.capture, args=(delay, bool(msg.get("chatbox")), burst), daemon=True).start()
         elif t == "level":
             self.level_horizon = bool(msg["v"])
+        elif t == "follow":
+            self.set_follow(bool(msg["v"]))
         elif t == "height":
             self.height_offset = max(-2.0, min(3.0, float(msg["v"])))
         elif t == "height_lock":
@@ -430,6 +467,25 @@ class Helper:
             pose = CameraPose((pose.pos[0], pose.pos[1] - self.height_offset, pose.pos[2]), pose.rot)
         return pose
 
+    def track_phone_speed(self, target: CameraPose, now: float) -> None:
+        last = self.last_speed_sample
+        self.last_speed_sample = (now, target.pos)
+        if last is None or now - last[0] <= 0 or now - last[0] > 0.5:
+            return
+        d = sum((a - b) ** 2 for a, b in zip(target.pos, last[1])) ** 0.5
+        self.phone_speed = 0.7 * self.phone_speed + 0.3 * (d / (now - last[0]))
+
+    def set_follow(self, on: bool) -> None:
+        if on == self.follower.enabled:
+            return
+        if not on and self.mapper.calibrated and self.last_phone_pose is not None:
+            # Re-anchor where the camera is now, so turning it off doesn't make it jump back.
+            self.calibrate()
+        with self.lock:
+            self.follower.reset()
+            self.follower.enabled = on
+        self.status("Follow on: set the VRChat camera's Anchor to Local" if on else "Follow off")
+
     def calibration_base(self) -> CameraPose | None:
         """Where the camera really is now. While we're driving it, that's the pose
         we last sent; otherwise VRChat's reported pose (corrected for any offset)."""
@@ -454,6 +510,8 @@ class Helper:
         if cam is None:
             return self.status("No camera position from VRChat yet. Open the camera and move it a little.")
         self.mapper.calibrate(cam, *self.last_phone_pose)
+        with self.lock:
+            self.follower.reset()  # the new calibration already includes any follow offset
         self.smoother.reset()
         self.height_lock = None
         with self.lock:
