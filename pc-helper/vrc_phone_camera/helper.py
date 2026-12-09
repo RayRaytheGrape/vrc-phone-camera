@@ -80,6 +80,7 @@ class Helper:
         self.last_sent_time = 0.0
         self.target_moved_time = 0.0
         self.pose_bias = (0.0, 0.0, 0.0)  # VRChat may report the camera slightly off from where we set it
+        self.toggle_sent: dict[str, float] = {}  # when we last flipped each VRChat toggle
         self.zoom_target: float | None = None
         self.zoom_now: float | None = None
         self.zoom_sent_time = 0.0
@@ -165,6 +166,12 @@ class Helper:
             if name not in SYNCED_STATE:
                 continue
             if isinstance(v, bool):
+                # Right after we flip a toggle, VRChat (or a slower OSCQuery read) can
+                # still report the old value. Acting on that would flip it straight
+                # back, e.g. turning Fly mode ON, which hands the desktop mouse to the
+                # camera. So ignore reports for a moment after we send one.
+                if time.perf_counter() - self.toggle_sent.get(name, -10.0) < 2.5:
+                    continue
                 was = self.cam_flags.get(name)
                 self.cam_flags[name] = v
                 if v and not was and name in FIGHTING_OPTIONS and self.mapper.calibrated:
@@ -470,13 +477,17 @@ class Helper:
         if mode != 2 and (opening or mode not in (None, 0)):
             self.vrc.send_message("/usercamera/Mode", 2)
             log.info("Switched the VRChat camera to Stream mode")
-        if self.cam_state.get("Streaming") is False:
+        now = time.perf_counter()
+        if self.cam_state.get("Streaming") is False and now - self.toggle_sent.get("Streaming", -10.0) > 2.5:
             self.vrc.send_message("/usercamera/Streaming", True)
+            self.toggle_sent["Streaming"] = now
+            self.cam_state["Streaming"] = True
             log.info("Turned on the camera's Spout stream")
         fixed = []
         for key, label in FIGHTING_OPTIONS.items():
-            if self.cam_flags.get(key):
+            if self.cam_flags.get(key) and now - self.toggle_sent.get(key, -10.0) > 2.5:
                 self.vrc.send_message(f"/usercamera/{key}", False)
+                self.toggle_sent[key] = now
                 self.cam_flags[key] = False
                 fixed.append(label)
         if fixed:

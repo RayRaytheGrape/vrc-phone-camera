@@ -384,3 +384,32 @@ def test_zoom_glides_and_is_rate_limited():
     assert vals[0] < 80                                      # didn't jump straight there
     gaps = [b - a for (a, _), (b, _) in zip(h.vrc.sent, h.vrc.sent[1:])]
     assert min(gaps[:-1]) >= 1 / 30 - 0.004                  # at most ~30 sends a second
+
+
+def test_stale_toggle_report_does_not_flip_it_back():
+    """VRChat toggles flip when sent. A late 'still on' report right after we turned
+    Fly mode off must not make us send it again (that would turn it back on)."""
+    from vrc_phone_camera.helper import Helper
+
+    class FakeOSC:
+        def __init__(self):
+            self.sent = []
+
+        def send_message(self, addr, v):
+            self.sent.append(addr)
+
+    class FakeMapper:
+        calibrated = True
+
+    h = object.__new__(Helper)
+    h.vrc, h.mapper = FakeOSC(), FakeMapper()
+    h.cam_flags, h.cam_state, h.toggle_sent = {}, {"Mode": 2, "Streaming": True}, {}
+    h.zoom_target, h.zoom_sent_time = None, 0.0
+    h.auto_setup, h.phone_addr, h.video_opts = True, None, None
+    h.status = lambda *a, **k: None
+    h.send_phone = lambda *a, **k: None
+    h.update_cam_state({"Flying": True})      # user (or VRChat) has Fly on
+    assert h.vrc.sent.count("/usercamera/Flying") == 1
+    h.update_cam_state({"Flying": True})      # stale report a moment later
+    h.update_cam_state({"Flying": True})
+    assert h.vrc.sent.count("/usercamera/Flying") == 1

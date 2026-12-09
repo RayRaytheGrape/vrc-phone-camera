@@ -307,6 +307,9 @@ struct ContentView: View {
             slider("Brightness", $exposure, -10...4, "%.1f") { link.set("Exposure", $0) }
             slider("Background blur", $aperture, 1.4...32, "f/%.1f", reversed: true) { link.set("Aperture", $0) }
             slider("Focus distance", $focus, 0...10, "%.1f m") { link.set("FocalDistance", $0) }
+            Text("Blur and focus only work with Focus set to Manual in the VRChat camera menu. VRChat doesn't let apps change that setting.")
+                .font(.caption2).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
             slider("Steadiness", $smoothing, 0...1, "%.0f%%", scaleLabel: 100) { link.setSmoothing($0) }
             HStack {
                 Toggle("Level horizon", isOn: $levelHorizon)
