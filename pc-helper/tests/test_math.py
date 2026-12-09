@@ -358,3 +358,29 @@ def test_query_fast_poll_reads_pose_and_movement():
     assert len(fast) >= 5
     assert fast[-1]["/avatar/parameters/VelocityMagnitude"] == 2.5
     assert fast[-1]["/usercamera/Pose"] == [1.0, 2.0, 3.0, 0.0, 90.0, 0.0]
+
+
+def test_zoom_glides_and_is_rate_limited():
+    import time
+    from vrc_phone_camera.helper import Helper
+
+    class FakeOSC:
+        def __init__(self):
+            self.sent = []
+
+        def send_message(self, addr, v):
+            self.sent.append((time.perf_counter(), v))
+
+    h = object.__new__(Helper)
+    h.vrc = FakeOSC()
+    h.zoom_target, h.zoom_now, h.zoom_sent_time = 120.0, 40.0, 0.0
+    t_end = time.perf_counter() + 1.0
+    while time.perf_counter() < t_end and h.zoom_target is not None:
+        h.step_zoom(1 / 60)
+        time.sleep(1 / 60)
+    vals = [v for _, v in h.vrc.sent]
+    assert vals[-1] == 120.0 and h.zoom_target is None       # arrives exactly
+    assert all(b >= a for a, b in zip(vals, vals[1:]))       # glides one way, no jumps back
+    assert vals[0] < 80                                      # didn't jump straight there
+    gaps = [b - a for (a, _), (b, _) in zip(h.vrc.sent, h.vrc.sent[1:])]
+    assert min(gaps[:-1]) >= 1 / 30 - 0.004                  # at most ~30 sends a second

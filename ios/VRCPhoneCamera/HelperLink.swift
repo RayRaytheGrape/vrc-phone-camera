@@ -158,6 +158,7 @@ final class HelperLink: ObservableObject {
     func setHeightOffset(_ v: Double) { send(["t": "height", "v": v]) }
     func setAutoSetup(_ on: Bool) { send(["t": "auto_setup", "v": on]) }
     func setFollow(_ on: Bool) { send(["t": "follow", "v": on]) }
+    func setVideoQuality(_ v: String) { send(["t": "video_quality", "v": v]) }
     func setZoom(_ v: Double) { send(["t": "zoom", "v": v]) }
     func setTracking(_ on: Bool) { send(["t": "tracking", "v": on]) }
     func set(_ key: String, _ v: Double) { send(["t": "set", "key": key, "v": v]) }

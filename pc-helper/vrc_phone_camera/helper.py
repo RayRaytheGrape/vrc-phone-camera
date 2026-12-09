@@ -80,6 +80,9 @@ class Helper:
         self.last_sent_time = 0.0
         self.target_moved_time = 0.0
         self.pose_bias = (0.0, 0.0, 0.0)  # VRChat may report the camera slightly off from where we set it
+        self.zoom_target: float | None = None
+        self.zoom_now: float | None = None
+        self.zoom_sent_time = 0.0
         self.osc_listening = False          # False if another app (e.g. SlimeVR) owns our OSC port
         self.follower = Follower()          # experimental: follow joystick movement (camera Anchor = Local)
         self.avatar_speed = (0.0, 0.0)      # (m/s, time) from VRChat's VelocityMagnitude
@@ -168,6 +171,8 @@ class Helper:
                     self.warn_fighting()
             if isinstance(v, float):
                 v = round(v, 2)
+                if name == "Zoom" and self.zoom_target is None and time.perf_counter() - self.zoom_sent_time > 1.0:
+                    self.zoom_now = v  # zoomed in VRChat's own menu
             if self.cam_state.get(name) != v:
                 self.cam_state[name] = v
                 changed[name] = v
@@ -276,6 +281,9 @@ class Helper:
             threading.Thread(target=self.capture, args=(delay, bool(msg.get("chatbox")), burst), daemon=True).start()
         elif t == "level":
             self.level_horizon = bool(msg["v"])
+        elif t == "video_quality" and self.video_opts:
+            # "fast": 720p, less to encode and send, so lower delay on weak Wi-Fi.
+            self.video_opts.box = (1280, 720) if msg.get("v") == "fast" else None
         elif t == "follow":
             self.set_follow(bool(msg["v"]))
         elif t == "height":
@@ -288,7 +296,10 @@ class Helper:
         elif t == "mode":
             self.vrc.send_message("/usercamera/Mode", int(msg["v"]))
         elif t == "zoom":
-            self.vrc.send_message("/usercamera/Zoom", float(msg["v"]))
+            # Eased and sent at most 30 times a second by output_loop: a burst of
+            # instant zoom jumps redraws the whole picture every frame, which floods
+            # the video stream (freezes) and can make the camera hitch.
+            self.zoom_target = max(20.0, min(150.0, float(msg["v"])))
         elif t == "set" and msg.get("key") in CAMERA_SETTINGS:
             self.vrc.send_message(f"/usercamera/{msg['key']}", float(msg["v"]))
         elif t == "scale":
@@ -378,6 +389,7 @@ class Helper:
                 self.update_avatar_active(force_off=True)
             elif not silent and self.avatar_active_sent is False and self.mapper.calibrated and self.tracking:
                 self.update_avatar_active()
+            self.step_zoom(interval)
             with self.lock:
                 target, age = self.target, time.perf_counter() - self.target_time
             if target is None or self.playing or not self.tracking or age > 1.0:
@@ -385,6 +397,23 @@ class Helper:
             out = self.smoother(target)
             self.recorder.add(out)
             self.send_pose(out)
+
+    def step_zoom(self, dt: float) -> None:
+        goal = self.zoom_target
+        if goal is None:
+            return
+        now = time.perf_counter()
+        cur = self.zoom_now if self.zoom_now is not None else goal
+        # Ease toward the pinch (time constant 0.08 s) so zoom glides instead of jumping.
+        cur = goal if abs(goal - cur) < 0.05 else cur + (goal - cur) * min(1.0, dt / 0.08)
+        if cur == goal:
+            self.zoom_target = None
+        elif now - self.zoom_sent_time < 1 / 30:
+            self.zoom_now = cur
+            return
+        self.zoom_now = cur
+        self.zoom_sent_time = now
+        self.vrc.send_message("/usercamera/Zoom", round(cur, 2))
 
     def chatbox_loop(self) -> None:
         # VRChat clears chatbox text after a while, so repeat it.

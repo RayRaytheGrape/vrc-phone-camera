@@ -178,6 +178,7 @@ class FastH264Encoder(aiortc_h264.H264Encoder):
 
     def __init__(self) -> None:
         super().__init__()
+        self._last_reset = 0.0
         self._rate = self.start_bitrate
         self._wanted = self.start_bitrate   # what the receiver's estimate (REMB) asks for
         self.cap = self.max_bitrate          # lowered by LossController on a weak signal
@@ -200,9 +201,13 @@ class FastH264Encoder(aiortc_h264.H264Encoder):
 
     def _encode_frame(self, frame: av.VideoFrame, force_keyframe: bool) -> Iterator[bytes]:
         c = self.codec
+        now = time.monotonic()
+        # Restarting the encoder costs a full keyframe (a big burst that can stall
+        # weak Wi-Fi), so a bitrate change only restarts it now and then.
         if c and (frame.width != c.width or frame.height != c.height
-                  or abs(self._rate - c.bit_rate) / c.bit_rate > 0.3):
+                  or (abs(self._rate - c.bit_rate) / c.bit_rate > 0.3 and now - self._last_reset > 8.0)):
             self.reset()
+            self._last_reset = now
         frame.pict_type = av.video.frame.PictureType.I if force_keyframe else av.video.frame.PictureType.NONE
         if self.codec is None:
             name, opts = pick_encoder()
@@ -217,7 +222,11 @@ class FastH264Encoder(aiortc_h264.H264Encoder):
             c.time_base = fractions.Fraction(1, 60)
             c.gop_size = 120
             c.max_b_frames = 0
-            c.options = dict(opts)
+            # Small VBV buffer (~2 frames): every frame stays about the same size, so a
+            # sudden full-picture change (zooming, fast turns) doesn't send a burst of
+            # oversized frames that Wi-Fi drops (= freezes and smearing).
+            vbv = max(self._rate * 2 // 60, 50_000)
+            c.options = {**opts, "maxrate": str(self._rate), "bufsize": str(vbv)}
             if name == "libx264":
                 c.profile = "Baseline"
             self.codec = c
@@ -264,6 +273,7 @@ class VideoOptions:
     def __init__(self, portrait_mode: str = "crop") -> None:
         self.portrait = False            # the phone is in portrait
         self.portrait_mode = portrait_mode  # crop | rotate-cw | rotate-ccw | off
+        self.box: tuple[int, int] | None = None  # set by the phone: 720p for "Fastest", else the default
 
 
 def shape_for_phone(arr: np.ndarray, opts: VideoOptions | None) -> np.ndarray:
@@ -314,7 +324,8 @@ class SourceTrack(VideoStreamTrack):
         if self._t0 is None:
             self._t0 = now
         frame = av.VideoFrame.from_ndarray(shape_for_phone(arr, self.opts), format="rgba")
-        w, h = fit_size(frame.width, frame.height, self.size)
+        box = self.opts.box if self.opts and self.opts.box else self.size
+        w, h = fit_size(frame.width, frame.height, box)
         frame = frame.reformat(width=w, height=h, format="yuv420p")
         frame.pts = int((now - self._t0) * 90000)
         frame.time_base = fractions.Fraction(1, 90000)

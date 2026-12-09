@@ -29,6 +29,7 @@ struct ContentView: View {
     @AppStorage("theme") var theme = "studio"
     @AppStorage("autoSetup") var autoSetup = true
     @AppStorage("followAvatar") var followAvatar = false
+    @AppStorage("videoQuality") var videoQuality = "fast"
     @Environment(\.scenePhase) var scenePhase   // "studio" (VRChat-style) or "classic"
 
     // Camera values (VRChat defaults)
@@ -414,6 +415,7 @@ struct ContentView: View {
         link.setHeightOffset(heightOffset)
         link.setAutoSetup(autoSetup)
         link.setFollow(followAvatar)
+        link.setVideoQuality(videoQuality)
         link.setTracking(tracking)
     }
 
@@ -530,6 +532,15 @@ struct ContentView: View {
                     Toggle("Volume buttons: compatibility mode", isOn: $volumeFallback)
                 } header: { Text("Shutter") } footer: {
                     Text("Volume buttons take photos. If they change the volume instead, turn this on.")
+                }
+                Section {
+                    Picker("Stream quality", selection: $videoQuality) {
+                        Text("Fastest (720p)").tag("fast")
+                        Text("Sharpest (1080p)").tag("sharp")
+                    }
+                    .onChange(of: videoQuality) { _, v in link.setVideoQuality(v) }
+                } header: { Text("Stream") } footer: {
+                    Text("Fastest has less delay and holds up better on weak Wi-Fi. Photos are always full quality either way.")
                 }
                 Section("VR mode") {
                     Toggle("Turn off video in VR mode (saves battery)", isOn: $vrVideoOff)

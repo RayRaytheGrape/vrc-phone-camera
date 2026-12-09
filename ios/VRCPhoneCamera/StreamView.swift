@@ -101,8 +101,8 @@ struct StreamView: UIViewRepresentable {
     }
 
     // Once a second: weak-signal handling and the small stats readout.
-    //  * Lost packets or stalls: give the phone a small buffer (up to 120 ms) so the
-    //    picture plays smoothly instead of freezing; drop back to 0 after 10 s clean.
+    //  * Lost packets or stalls: give the phone a small buffer (up to 80 ms) so the
+    //    picture plays smoothly instead of freezing; drop back to 0 after a few clean seconds.
     //  * Picture stuck for 4+ s while "connected": reconnect.
     let last = null, buffer = 0, cleanFor = 0, stuckFor = 0, stuckLimit = 4;
     function setBuffer(ms) {
@@ -122,8 +122,8 @@ struct StreamView: UIViewRepresentable {
           const got = cur.got - last.got, lost = Math.max(0, cur.lost - last.lost);
           const loss = got + lost > 0 ? lost / (got + lost) : 0;
           const froze = cur.fz > last.fz;
-          if (loss > 0.02 || froze) { cleanFor = 0; setBuffer(Math.min(120, buffer + 40)); }
-          else if (++cleanFor >= 10) { cleanFor = 0; setBuffer(Math.max(0, buffer - 40)); }
+          if (loss > 0.03 || froze) { cleanFor = 0; setBuffer(Math.min(80, buffer + 40)); }
+          else if (++cleanFor >= 4) { cleanFor = 0; setBuffer(Math.max(0, buffer - 40)); }
           // Back off (4, 8, 16, 30 s) so a closed VRChat camera doesn't cause constant reconnects.
           if (cur.dec > last.dec) { stuckFor = 0; stuckLimit = 4; } else stuckFor++;
           if (stuckFor >= stuckLimit) {
