@@ -71,6 +71,7 @@ struct StreamView: UIViewRepresentable {
 
     async function start() {
       if (pc) pc.close();
+      buffer = 0; last = null;
       pc = new RTCPeerConnection();
       pc.addTransceiver('video', { direction: 'recvonly' });
       pc.addTransceiver('audio', { direction: 'recvonly' });
@@ -99,18 +100,43 @@ struct StreamView: UIViewRepresentable {
       setTimeout(() => { retrying = false; start(); }, 2000);
     }
 
-    // Small readout: phone-side buffer delay. Network + PC delay is not included.
-    let last = null;
+    // Once a second: weak-signal handling and the small stats readout.
+    //  * Lost packets or stalls: give the phone a small buffer (up to 120 ms) so the
+    //    picture plays smoothly instead of freezing; drop back to 0 after 10 s clean.
+    //  * Picture stuck for 4+ s while "connected": reconnect.
+    let last = null, buffer = 0, cleanFor = 0, stuckFor = 0, stuckLimit = 4;
+    function setBuffer(ms) {
+      if (ms === buffer || !pc) return;
+      buffer = ms;
+      pc.getReceivers().forEach(r => { try { r.jitterBufferTarget = ms; } catch (e) {} });
+    }
     setInterval(async () => {
-      if (!STATS || !pc) return;
+      if (!pc || pc.connectionState !== 'connected') { last = null; return; }
       const st = await pc.getStats();
       st.forEach(r => {
         if (r.type !== 'inbound-rtp' || r.kind !== 'video') return;
-        if (last && r.jitterBufferEmittedCount > last.c) {
-          const ms = 1000 * (r.jitterBufferDelay - last.d) / (r.jitterBufferEmittedCount - last.c);
-          s.textContent = 'phone buffer ' + Math.round(ms) + ' ms · ' + Math.round(r.framesPerSecond || 0) + ' fps';
+        const cur = { d: r.jitterBufferDelay || 0, c: r.jitterBufferEmittedCount || 0,
+                      lost: r.packetsLost || 0, got: r.packetsReceived || 0,
+                      dec: r.framesDecoded || 0, fz: r.freezeCount || 0 };
+        if (last) {
+          const got = cur.got - last.got, lost = Math.max(0, cur.lost - last.lost);
+          const loss = got + lost > 0 ? lost / (got + lost) : 0;
+          const froze = cur.fz > last.fz;
+          if (loss > 0.02 || froze) { cleanFor = 0; setBuffer(Math.min(120, buffer + 40)); }
+          else if (++cleanFor >= 10) { cleanFor = 0; setBuffer(Math.max(0, buffer - 40)); }
+          // Back off (4, 8, 16, 30 s) so a closed VRChat camera doesn't cause constant reconnects.
+          if (cur.dec > last.dec) { stuckFor = 0; stuckLimit = 4; } else stuckFor++;
+          if (stuckFor >= stuckLimit) {
+            stuckFor = 0; stuckLimit = Math.min(30, stuckLimit * 2);
+            s.textContent = 'reconnecting…'; start(); return;
+          }
+          if (STATS && cur.c > last.c) {
+            const ms = 1000 * (cur.d - last.d) / (cur.c - last.c);
+            s.textContent = 'phone buffer ' + Math.round(ms) + ' ms · ' + Math.round(r.framesPerSecond || 0) +
+                            ' fps · ' + (loss * 100).toFixed(1) + '% lost';
+          }
         }
-        last = { d: r.jitterBufferDelay, c: r.jitterBufferEmittedCount };
+        last = cur;
       });
     }, 1000);
 

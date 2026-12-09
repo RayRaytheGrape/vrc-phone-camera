@@ -81,7 +81,11 @@ final class HelperLink: ObservableObject {
         guard !host.isEmpty else { return }
         conn?.cancel()
         self.host = host
-        let c = NWConnection(host: NWEndpoint.Host(host), port: NWEndpoint.Port(rawValue: Self.port)!, using: .udp)
+        // Camera-control packets get Wi-Fi's "voice" priority, so the video stream
+        // filling the link doesn't delay them (delayed packets = camera stutter).
+        let params = NWParameters.udp
+        params.serviceClass = .interactiveVoice
+        let c = NWConnection(host: NWEndpoint.Host(host), port: NWEndpoint.Port(rawValue: Self.port)!, using: params)
         c.stateUpdateHandler = { [weak self] state in
             Task { @MainActor in
                 guard let self else { return }

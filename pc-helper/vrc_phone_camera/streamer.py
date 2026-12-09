@@ -179,6 +179,8 @@ class FastH264Encoder(aiortc_h264.H264Encoder):
     def __init__(self) -> None:
         super().__init__()
         self._rate = self.start_bitrate
+        self._wanted = self.start_bitrate   # what the receiver's estimate (REMB) asks for
+        self.cap = self.max_bitrate          # lowered by LossController on a weak signal
 
     @property
     def target_bitrate(self) -> int:
@@ -186,7 +188,15 @@ class FastH264Encoder(aiortc_h264.H264Encoder):
 
     @target_bitrate.setter
     def target_bitrate(self, bitrate: int) -> None:
-        self._rate = max(self.min_bitrate, min(bitrate, self.max_bitrate))
+        self._wanted = bitrate
+        self._apply()
+
+    def set_cap(self, cap: int) -> None:
+        self.cap = max(self.min_bitrate, min(cap, self.max_bitrate))
+        self._apply()
+
+    def _apply(self) -> None:
+        self._rate = max(self.min_bitrate, min(self._wanted, self.cap, self.max_bitrate))
 
     def _encode_frame(self, frame: av.VideoFrame, force_keyframe: bool) -> Iterator[bytes]:
         c = self.codec
@@ -196,8 +206,9 @@ class FastH264Encoder(aiortc_h264.H264Encoder):
         frame.pict_type = av.video.frame.PictureType.I if force_keyframe else av.video.frame.PictureType.NONE
         if self.codec is None:
             name, opts = pick_encoder()
-            if frame.width * frame.height > 1_500_000 and self._rate < 8_000_000:
-                self._rate = 10_000_000  # 1080p needs more bits to look sharp
+            if frame.width * frame.height > 1_500_000 and self._wanted < 8_000_000 and self.cap >= self.max_bitrate:
+                self._wanted = 10_000_000  # 1080p needs more bits to look sharp
+                self._apply()
             c = av.CodecContext.create(name, "w")
             c.width, c.height = frame.width, frame.height
             c.bit_rate = self._rate
@@ -357,6 +368,68 @@ def only_h264(sdp: str) -> str:
     return "\r\n".join(out) + "\r\n"
 
 
+class LossController:
+    """Weak-Wi-Fi protection. Once a second, read how many packets the phone
+    reports lost and lower the bitrate (and frame rate) when it's losing them,
+    then creep back up when the signal is clean. Lost packets mean frozen or
+    smeared video, and a flooded Wi-Fi link also delays the camera-control
+    packets, which can make the VRChat camera stutter."""
+
+    def __init__(self, pc: RTCPeerConnection, sender, track: "SourceTrack", max_fps: int) -> None:
+        self.pc, self.sender, self.track, self.max_fps = pc, sender, track, max_fps
+        self.cap: int | None = None
+        self.clean = 0
+        self.last_lost: int | None = None
+        self.last_sent: int | None = None
+
+    def encoder(self):
+        return getattr(self.sender, "_RTCRtpSender__encoder", None)
+
+    @staticmethod
+    def step(cap: int, loss: float, clean: int, lo: int, hi: int) -> tuple[int, int]:
+        """Return (new cap, new clean-seconds count) for one second of stats."""
+        if loss > 0.10:
+            return max(lo, int(cap * 0.6)), 0
+        if loss > 0.03:
+            return max(lo, int(cap * 0.8)), 0
+        clean += 1
+        if clean >= 3 and loss < 0.01:
+            return min(hi, int(cap * 1.1)), clean
+        return cap, clean
+
+    async def run(self) -> None:
+        while self.pc.connectionState not in ("failed", "closed"):
+            await asyncio.sleep(1.0)
+            enc = self.encoder()
+            if not isinstance(enc, FastH264Encoder):
+                continue
+            if self.cap is None:
+                self.cap = enc.cap
+            try:
+                stats = await self.sender.getStats()
+            except Exception:  # noqa: BLE001
+                continue
+            lost = sent = None
+            for st in stats.values():
+                if st.type == "remote-inbound-rtp":
+                    lost = st.packetsLost
+                elif st.type == "outbound-rtp":
+                    sent = st.packetsSent
+            if lost is None or sent is None:
+                continue
+            if self.last_lost is not None and sent > self.last_sent:
+                loss = max(0, lost - self.last_lost) / (sent - self.last_sent)
+                new_cap, self.clean = self.step(self.cap, loss, self.clean, enc.min_bitrate, enc.max_bitrate)
+                if new_cap != self.cap:
+                    log.info("Weak signal guard: %.0f%% lost, bitrate cap %.1f Mbps", loss * 100, new_cap / 1e6)
+                    self.cap = new_cap
+                    enc.set_cap(new_cap)
+                # Fewer, better frames beat many broken ones on a weak link.
+                fps = self.max_fps if new_cap >= 5_000_000 else min(self.max_fps, 30)
+                self.track.min_interval = 1.0 / fps
+            self.last_lost, self.last_sent = lost, sent
+
+
 class Streamer:
     def __init__(self, source: FrameSource, path: str = "vrc", port: int = 8889,
                  size: tuple[int, int] | None | str = "auto", max_fps: int = 60,
@@ -384,8 +457,10 @@ class Streamer:
                 self.pcs.discard(pc)
 
         await pc.setRemoteDescription(RTCSessionDescription(sdp=only_h264(offer), type="offer"))
-        pc.addTrack(SourceTrack(self.source, self.size, self.max_fps, self.opts))
+        track = SourceTrack(self.source, self.size, self.max_fps, self.opts)
+        sender = pc.addTrack(track)
         await pc.setLocalDescription(await pc.createAnswer())
+        asyncio.ensure_future(LossController(pc, sender, track, self.max_fps).run())
         return web.Response(status=201, text=pc.localDescription.sdp, content_type="application/sdp",
                             headers={**CORS, "Location": f"/{self.path}/whep"})
 

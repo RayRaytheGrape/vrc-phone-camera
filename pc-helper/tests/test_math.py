@@ -222,3 +222,19 @@ def test_calibrate_after_pause_uses_vrchat_with_offset_removed():
     h.set_reported_pose(CameraPose(sent, (0, 0, 0, 1)))
     h.calibrate()
     assert close(_drive(h).pos, sent, 1e-6)  # stays put, doesn't add 0.5 m again
+
+
+def test_loss_controller_steps():
+    from vrc_phone_camera.streamer import LossController
+    lo, hi = 2_000_000, 12_000_000
+    cap, clean = LossController.step(10_000_000, 0.15, 5, lo, hi)
+    assert cap == 6_000_000 and clean == 0          # heavy loss: big cut
+    cap, clean = LossController.step(cap, 0.05, clean, lo, hi)
+    assert cap == 4_800_000 and clean == 0          # some loss: smaller cut
+    for _ in range(2):
+        cap, clean = LossController.step(cap, 0.0, clean, lo, hi)
+    assert cap == 4_800_000                         # waits a few clean seconds
+    cap, clean = LossController.step(cap, 0.0, clean, lo, hi)
+    assert cap == 5_280_000                         # then creeps back up
+    assert LossController.step(lo, 0.5, 0, lo, hi)[0] == lo
+    assert LossController.step(hi, 0.0, 9, lo, hi)[0] == hi
