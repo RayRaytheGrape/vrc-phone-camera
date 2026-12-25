@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import math
 import time
 
 from .mapper import CameraPose
-from .mathutil import Quat, Vec3, lerp3, q_axis_angle, q_mul, q_norm, q_rotate, q_slerp, yaw_deg
+from .mathutil import (
+    Quat, Vec3, lerp3, q_axis_angle, q_from_unity_euler, q_mul, q_norm, q_rotate, q_slerp, yaw_deg,
+)
 
 
 class Smoother:
@@ -51,6 +54,48 @@ def smooth_path(path: list[tuple[float, CameraPose]], radius: int = 8) -> list[t
         rot: Quat = q_norm(tuple(acc))  # type: ignore[arg-type]
         out.append((t, CameraPose(pos, rot)))
     return out
+
+
+def look_at(eye: Vec3, target: Vec3) -> Quat:
+    d = (target[0] - eye[0], target[1] - eye[1], target[2] - eye[2])
+    return q_from_unity_euler(-math.degrees(math.atan2(d[1], math.hypot(d[0], d[2]))),
+                              math.degrees(math.atan2(d[0], d[2])), 0.0)
+
+
+def _ease(x: float) -> float:
+    return x * x * (3 - 2 * x)
+
+
+def orbit_path(center: Vec3, start: CameraPose, size: float = 1.0, seconds: float = 14.0,
+               rate: int = 60) -> list[tuple[float, CameraPose]]:
+    """One full circle around `center`, always looking at it. Starts where the camera is,
+    or glides to a sensible distance first. `size` is the avatar's size (1 = human)."""
+    dx, dy, dz = (start.pos[i] - center[i] for i in range(3))
+    away, a0 = math.hypot(dx, dz), math.atan2(dx, dz)
+    radius, height = away, dy
+    if not 0.8 * size <= away <= 6 * size or abs(dy) > 4 * size:
+        radius, height = 2.0 * size, 0.1 * size
+
+    def on_circle(angle: float) -> Vec3:
+        return (center[0] + radius * math.sin(angle), center[1] + height, center[2] + radius * math.cos(angle))
+
+    path, first = [], on_circle(a0)
+    lead = 1.5 if math.dist(first, start.pos) < 8 * size else 0.0  # from further away, just cut to the circle
+    for i in range(int(lead * rate)):
+        k = _ease(i / (lead * rate))
+        path.append((i / rate, CameraPose(lerp3(start.pos, first, k), q_norm(q_slerp(start.rot, look_at(first, center), k)))))
+    n, ramp = int(seconds * rate), 0.15  # speeds up over the first 15% and slows down over the last
+    for i in range(n + 1):
+        x = i / n
+        if x < ramp:
+            turned = x * x / (2 * ramp)
+        elif x > 1 - ramp:
+            turned = 1 - ramp - (1 - x) ** 2 / (2 * ramp)
+        else:
+            turned = x - ramp / 2
+        pos = on_circle(a0 + 2 * math.pi * turned / (1 - ramp))
+        path.append((lead + i / rate, CameraPose(pos, look_at(pos, center))))
+    return path
 
 
 class Recorder:
@@ -122,8 +167,9 @@ class Follower:
             self.sent.pop(0)
 
     def update(self, reported: CameraPose, bias: Vec3, now: float,
-               avatar_speed: float, avatar_turn: float, phone_speed: float) -> bool:
-        """Feed one pose reported by VRChat. Returns True if the transform changed."""
+               avatar_speed: float, avatar_turn: float, phone_speed: float, turns: bool = True) -> bool:
+        """Feed one pose reported by VRChat. Returns True if the transform changed.
+        With turns=False only the position counts (Look-At-Me is choosing the rotation)."""
         if not self.enabled or not self.sent:
             return False
         moving = avatar_speed > 0.15 or abs(avatar_turn) > 0.05
@@ -146,7 +192,7 @@ class Follower:
         if n > 0.6 * 0.6:
             return False  # a jump (respawn, teleport, camera grabbed): don't follow it
         dy = (yaw_deg(reported.rot) - yaw_deg(world.rot) + 180) % 360 - 180
-        if abs(dy) > 25:
+        if abs(dy) > 25 or not turns:
             dy = 0.0
         if n < 1e-6 and abs(dy) < 0.05:
             return False

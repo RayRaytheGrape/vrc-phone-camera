@@ -2,6 +2,39 @@
 
 Builds before 1.4 weren't numbered, so they're listed by date. Every entry was built for both iPhone and Windows on GitHub Actions.
 
+## 1.5 (December 24, 2026)
+
+**Getting the camera back**
+- New **Bring to Me**: moves the VRChat camera to your phone, at your avatar's eye level, from anywhere in the world. It finds you with the camera's own Look-At-Me option, in a second or two.
+- New **Zero Height**: puts the camera at your avatar's eye level without moving it sideways, and sets the height slider back to 0.
+- New **Turn view** (15° and 90°), for when you turned with the joystick.
+- VR mode: hold the left zone to bring the camera to you, swipe it to turn the view 45°, tap it to calibrate. (Hold used to calibrate.)
+
+**More ways to use it**
+- New **Android app**, and a **browser version** for any phone, tablet or PC.
+- The PC app opens a **setup page** with a QR code and a live checklist.
+- Everything is now in **Releases**, built automatically.
+- Several devices can be connected. One moves the camera, the others can take over.
+
+**New camera options**
+- **Keep me in frame**, **Fly around me**, hide yourself or others, and an **Auto** movement scale that matches your avatar's size.
+
+**Fixed**
+- "Open the VRChat camera" no longer disappears while the camera is still closed.
+- Reconnecting the video could hang on Windows.
+- Starting the PC app twice opens the running one's setup page instead of failing.
+- Calibrate could send the camera to the middle of the world. VRChat sometimes reports the camera at 0, 0, 0 until it moves, and the app believed it.
+- Closing and reopening the camera in VRChat puts it in front of you, but the app pulled it straight back to the old spot.
+- Resuming after a pause made the camera jump by however far the phone had moved. It now carries on from where the camera is, and Calibrate ends a pause, as the README always said.
+- Walking during a short Wi-Fi dropout left the camera behind by that distance for good.
+- Calibrate no longer needs you to move the camera first.
+
+**Under the hood**
+- When SlimeVR or another app holds OSC port 9001, the app now asks VRChat to send to it too, instead of only polling.
+- Messages from VRChat are handled in the order they arrive.
+- Tests now run against a stand-in for VRChat that copies its measured behavior.
+- [docs/osc-notes.md](docs/osc-notes.md): what VRChat's OSC can and can't do for this app.
+
 ## 1.4 (December 9, 2026)
 
 **Stability**

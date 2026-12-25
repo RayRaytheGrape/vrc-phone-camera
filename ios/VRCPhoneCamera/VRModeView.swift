@@ -3,22 +3,32 @@ import SwiftUI
 /// Big, blind-friendly controls for when you're wearing a headset and can't
 /// see the phone. The screen is split into three zones, and each action has
 /// its own haptic so you can feel what happened:
-///   left   – hold to calibrate (success buzz)
+///   left   – hold to bring the camera to you (success buzz when it's there, error
+///            buzz if you couldn't be found), swipe left/right to turn the view 45°,
+///            tap to calibrate where the camera is
 ///   middle – tap to take a photo (one heavy tap)
 ///   right  – tap to start/stop recording a move (two taps / one firm tap),
 ///            hold to replay it
 /// Volume buttons still take photos too.
 struct VRModeView: View {
     @ObservedObject var link: HelperLink
+    let onBringToMe: () -> Void
     let onCalibrate: () -> Void
+    let onTurn: (Double) -> Void
     let onShoot: () -> Void
     let onExit: () -> Void
 
     var body: some View {
         ZStack(alignment: .topLeading) {
             HStack(spacing: 2) {
-                zone("Hold to\ncalibrate", system: "scope", color: .blue)
-                    .onLongPressGesture(minimumDuration: 0.6) { onCalibrate() }
+                zone("Hold to bring\ncamera to me\n\nSwipe to turn\nTap to calibrate",
+                     system: "person.fill.viewfinder", color: .blue)
+                    .onTapGesture { onCalibrate() }
+                    .onLongPressGesture(minimumDuration: 0.6) { onBringToMe() }
+                    .simultaneousGesture(DragGesture(minimumDistance: 40).onEnded { g in
+                        guard abs(g.translation.width) > abs(g.translation.height) else { return }
+                        onTurn(g.translation.width > 0 ? 45 : -45)
+                    })
                 zone("Tap for\nphoto", system: "camera.fill", color: .white)
                     .onTapGesture {
                         UIImpactFeedbackGenerator(style: .heavy).impactOccurred()

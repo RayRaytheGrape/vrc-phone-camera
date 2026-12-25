@@ -68,7 +68,7 @@ extension ContentView {
         if !link.note.isEmpty { return link.note }
         if !link.connected { return link.host.isEmpty ? "Looking for the PC app…" : "Connecting to your PC…" }
         if !link.vrchatSeen || link.cameraMode == 0 { return "Open the camera in VRChat" }
-        if !link.calibrated { return "Hold the phone where you want the camera, then tap Calibrate" }
+        if !link.calibrated { return "Hold the phone at eye level, then tap Bring to Me" }
         if link.recording { return "Recording a move · tap Stop when done" }
         return "Volume buttons take photos · pinch to zoom"
     }
@@ -121,7 +121,7 @@ extension ContentView {
                     statusRow("camera.fill", Studio.modeNames[link.cameraMode ?? -1] ?? (link.connected ? "CAMERA" : "NO PC"))
                     statusRow("mappin.circle.fill", trackingWord)
                     statusRow("plus.magnifyingglass", "ZOOM \(Int(zoom))")
-                    if scale != 1 { statusRow("arrow.up.left.and.arrow.down.right", "MOVE \(scale.formatted())×") }
+                    if scale != 1 { statusRow("arrow.up.left.and.arrow.down.right", scale == 0 ? "MOVE AUTO" : "MOVE \(scale.formatted())×") }
                     if heightOffset != 0 { statusRow("arrow.up.and.down", String(format: "HEIGHT %+.1f M", heightOffset)) }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -213,6 +213,8 @@ extension ContentView {
                         tile("camera.fill", burst > 1 ? "Photo ×\(burst)" : "Take Photo", hot: true) { shoot() }
                             .id("first")
                         tile("timer", timerSeconds == 0 ? "Timer Off" : "Timed (\(timerSeconds)s)", on: timerSeconds > 0) { cycleTimer() }
+                        tile("person.fill.viewfinder", "Bring to Me", on: !link.calibrated) { bringToMe() }
+                        tile("arrow.up.and.down.circle", "Zero Height") { zeroHeight() }
                         tile("scope", "Calibrate", on: !link.calibrated) { calibrate() }
                         tile("square.stack.3d.up", burst == 1 ? "Single" : "Burst ×\(burst)", on: burst > 1) {
                             burst = burst == 1 ? 3 : burst == 3 ? 5 : 1

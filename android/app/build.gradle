@@ -1,0 +1,47 @@
+plugins {
+    id "com.android.application"
+}
+
+// The same VERSION file as the PC app, the iPhone app and the GitHub release.
+def version = file("../../VERSION").text.trim()
+def parts = version.tokenize(".").collect { it.toInteger() } + [0, 0]
+
+android {
+    namespace = "io.github.rayraythegrape.vrcphonecamera"
+    compileSdk = 35
+
+    defaultConfig {
+        minSdk = 29
+        targetSdk = 35
+        versionName = version
+        versionCode = parts[0] * 10000 + parts[1] * 100 + parts[2]
+    }
+    signingConfigs {
+        // Not a secret: it only lets a new version install over the old one, wherever it
+        // was built. Use your own private key if you ever publish in an app store.
+        shared {
+            storeFile = file("../sideload.keystore")
+            storePassword = "sideload"
+            keyAlias = "sideload"
+            keyPassword = "sideload"
+        }
+    }
+    buildTypes {
+        release {
+            signingConfig = signingConfigs.shared
+            minifyEnabled = false
+        }
+    }
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_1_8
+        targetCompatibility = JavaVersion.VERSION_1_8
+    }
+    lint { checkReleaseBuilds = false }
+    testOptions { unitTests.includeAndroidResources = true }
+}
+
+dependencies {
+    implementation "com.google.ar:core:1.58.0"
+    testImplementation "junit:junit:4.13.2"
+    testImplementation "org.robolectric:robolectric:4.19-beta-1"
+}

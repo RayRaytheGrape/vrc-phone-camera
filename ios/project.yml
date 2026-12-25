@@ -12,8 +12,8 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.example.vrcphonecamera
         SWIFT_VERSION: "5.0"
-        MARKETING_VERSION: "1.4"
-        CURRENT_PROJECT_VERSION: "4"
+        MARKETING_VERSION: "1.5"
+        CURRENT_PROJECT_VERSION: "5"
         TARGETED_DEVICE_FAMILY: "1"
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_UILaunchScreen_Generation: YES

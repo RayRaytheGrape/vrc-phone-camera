@@ -136,7 +136,7 @@ def test_oscquery_flatten_and_state_sync():
                            phone_port=0, verbose=False)
     h = Helper(a)
     sent = []
-    h.send_phone = sent.append
+    h.send_phone = lambda msg, only=None: sent.append(msg)
     h.on_query_values(vals)
     assert h.cam_pose is not None and h.cam_pose.pos == (1.0, 2.0, 3.0)
     assert sent[-1]["state"] == {"Zoom": 60.0, "Mode": 2, "LookAtMe": False}
@@ -182,7 +182,7 @@ def _helper():
     a = argparse.Namespace(vrc_host="127.0.0.1", vrc_port=9299, pose_format="auto", scale=1, smoothing=0,
                            phone_port=0, verbose=False)
     h = Helper(a)
-    h.status = lambda note="": None
+    h.status = lambda *a, **k: None
     h.auto_setup = False
     return h
 
@@ -390,6 +390,7 @@ def test_stale_toggle_report_does_not_flip_it_back():
     """VRChat toggles flip when sent. A late 'still on' report right after we turned
     Fly mode off must not make us send it again (that would turn it back on)."""
     from vrc_phone_camera.helper import Helper
+    from vrc_phone_camera.placement import Placer
 
     class FakeOSC:
         def __init__(self):
@@ -403,10 +404,11 @@ def test_stale_toggle_report_does_not_flip_it_back():
 
     h = object.__new__(Helper)
     h.vrc, h.mapper = FakeOSC(), FakeMapper()
+    h.placer = Placer(h)
     h.cam_flags, h.cam_state, h.toggle_sent = {}, {"Mode": 2, "Streaming": True}, {}
     h.pending_toggles = {}
     h.zoom_target, h.zoom_sent_time = None, 0.0
-    h.auto_setup, h.phone_addr, h.video_opts = True, None, None
+    h.auto_setup, h.links, h.video_opts, h.frame_me = True, {}, None, False
     h.status = lambda *a, **k: None
     h.send_phone = lambda *a, **k: None
     h.update_cam_state({"Flying": True})      # user (or VRChat) has Fly on

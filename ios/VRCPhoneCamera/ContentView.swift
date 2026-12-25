@@ -96,6 +96,7 @@ struct ContentView: View {
             volumeShutter.onPress = { shoot() }
             if volumeFallback { volumeShutter.start() }
             link.onStatus = { checkStatus($0) }
+            link.onPlaced = { haptic($0 ? .success : .error) }
         }
     }
 
@@ -110,7 +111,8 @@ struct ContentView: View {
         if showGrid && !vrMode { GridOverlay().allowsHitTesting(false).ignoresSafeArea() }
         if showLevel && !vrMode { LevelIndicator(roll: link.roll).allowsHitTesting(false) }
         if vrMode {
-            VRModeView(link: link, onCalibrate: calibrate, onShoot: shoot, onExit: { vrMode = false })
+            VRModeView(link: link, onBringToMe: bringToMe, onCalibrate: calibrate, onTurn: turnView,
+                       onShoot: shoot, onExit: { vrMode = false })
         } else if portrait {
             portraitLayout
         } else {
@@ -253,6 +255,7 @@ struct ContentView: View {
 
     @ViewBuilder private var modeButtonsContent: some View {
         Group {
+            RoundIcon(system: "person.fill.viewfinder") { bringToMe() }
             RoundIcon(system: "timer", label: timerSeconds == 0 ? nil : "\(timerSeconds)", tint: timerSeconds == 0 ? .white : .yellow) { cycleTimer() }
             RoundIcon(system: "square.stack.3d.up", label: burst == 1 ? nil : "×\(burst)", tint: burst == 1 ? .white : .yellow) {
                 burst = burst == 1 ? 3 : burst == 3 ? 5 : 1
@@ -309,6 +312,7 @@ struct ContentView: View {
         VStack(alignment: .leading, spacing: 6) {
             slider("Zoom", $zoom, 20...150, "%.0f") { sendZoom($0) }
             slider("Camera height", $heightOffset, -1...2, "%+.2f m") { link.setHeightOffset($0) }
+            placementButtons
             slider("Brightness", $exposure, -10...4, "%.1f") { link.set("Exposure", $0) }
             slider("Background blur", $aperture, 1.4...32, "f/%.1f", reversed: true) { link.set("Aperture", $0) }
             slider("Focus distance", $focus, 0...10, "%.1f m") { link.set("FocalDistance", $0) }
@@ -326,6 +330,7 @@ struct ContentView: View {
             .toggleStyle(.button)
             Picker("Move scale", selection: $scale) {
                 Text("Tiny").tag(0.1)
+                Text("Auto").tag(0.0)  // matches your avatar's size
                 Text("1×").tag(1.0)
                 Text("3×").tag(3.0)
                 Text("Giant").tag(10.0)
@@ -335,6 +340,43 @@ struct ContentView: View {
         }
         .padding(10)
     }
+
+    /// Get the camera back to you, at your height, facing your way.
+    private var placementButtons: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Button { bringToMe() } label: { Label("Bring to Me", systemImage: "person.fill.viewfinder") }
+                Button { zeroHeight() } label: { Label("Zero height", systemImage: "arrow.up.and.down.circle") }
+            }
+            HStack {
+                Text("Turn view")
+                Spacer()
+                Button("←90°") { turnView(-90) }
+                Button("←15°") { turnView(-15) }
+                Button("15°→") { turnView(15) }
+                Button("90°→") { turnView(90) }
+            }
+            HStack {
+                Button(link.frameMe ? "✓ Keep me in frame" : "Keep me in frame") { link.setFrameMe(!link.frameMe) }
+                Button(link.playing ? "Stop" : "Fly around me") {
+                    if link.playing { link.rec("stop_play") } else { link.orbit() }
+                }
+            }
+            HStack {
+                Button(shows("LocalPlayer") ? "Hide me" : "Show me") { link.show("LocalPlayer", !shows("LocalPlayer")) }
+                Button(shows("RemotePlayer") ? "Hide others" : "Show others") { link.show("RemotePlayer", !shows("RemotePlayer")) }
+            }
+            Text("Hold the phone at eye level first. The view swings around for a second or two while the PC app finds you.")
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .font(.caption2)
+        .buttonStyle(.bordered)
+        .controlSize(.mini)
+    }
+
+    /// Is this in the picture? VRChat's camera starts with everyone visible.
+    private func shows(_ key: String) -> Bool { link.cam[key] as? Bool ?? true }
 
     /// A labelled slider. `reversed` flips the direction (for blur: more blur = lower f-number).
     func slider(_ title: String, _ value: Binding<Double>, _ range: ClosedRange<Double>, _ format: String,
@@ -429,6 +471,7 @@ struct ContentView: View {
             return
         }
         wasCalibrated = pcCalibrated
+        guard msg["driving"] as? Bool ?? true else { return }  // another device's settings count now
         if Date().timeIntervalSince(lastSettingsPush) > 3 && settingsDiffer(msg) {
             pushSettings()
             lastSettingsPush = Date()
@@ -483,8 +526,29 @@ struct ContentView: View {
     }
 
     func calibrate() {
+        tracking = true  // also ends a pause, on the PC too
         link.calibrate()
         haptic(.success)
+    }
+
+    /// Bring the VRChat camera to the phone. The PC reports back when it's there.
+    func bringToMe() {
+        tracking = true
+        heightOffset = 0  // the PC zeroes it too, so the camera really is at the phone
+        link.bringToMe()
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+    }
+
+    func zeroHeight() {
+        tracking = true
+        heightOffset = 0
+        link.zeroHeight()
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+    }
+
+    func turnView(_ degrees: Double) {
+        link.turn(degrees)
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
     }
 
     func cycleTimer() {
@@ -563,7 +627,7 @@ struct ContentView: View {
                     Toggle("Follow my avi (beta)", isOn: $followAvatar)
                         .onChange(of: followAvatar) { _, v in link.setFollow(v) }
                 } header: { Text("Moving with the joystick") } footer: {
-                    Text("In the VRChat camera menu, set Anchor to Local. The camera then keeps up when you move or turn with the joystick. Walking for real already works without this. If the camera ends up off, tap Calibrate.")
+                    Text("In the VRChat camera menu, set Anchor to Local. The camera then keeps up when you move or turn with the joystick. Walking for real already works without this. If the camera ends up off, tap Bring to Me.")
                 }
                 Section("In game") {
                     Toggle("Photo countdown in chatbox", isOn: $chatbox)

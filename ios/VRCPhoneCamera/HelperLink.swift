@@ -17,6 +17,8 @@ final class HelperLink: ObservableObject {
     @Published var recording = false
     @Published var playing = false
     @Published var clipSeconds = 0.0
+    /// VRChat keeps the camera pointed at you; the phone only moves it.
+    @Published var frameMe = false
     @Published var roll: Double = 0  // degrees, for the level indicator
     /// The PC's address in use (typed in, or found automatically).
     @Published var host = ""
@@ -27,6 +29,8 @@ final class HelperLink: ObservableObject {
     var cameraMode: Int? { cam["Mode"] as? Int }
     /// Called with every status from the PC, so the app can check its settings match.
     var onStatus: (([String: Any]) -> Void)?
+    /// Called when Bring to Me or Zero height is done (true) or couldn't find you (false).
+    var onPlaced: ((Bool) -> Void)?
 
     private var conn: NWConnection?
     private var browser: NWBrowser?
@@ -154,6 +158,12 @@ final class HelperLink: ObservableObject {
     }
 
     func calibrate() { send(["t": "calibrate"]) }
+    /// Move the VRChat camera to the phone, wherever it is now.
+    func bringToMe() { send(["t": "recall"]) }
+    /// Put the camera at your avatar's eye level.
+    func zeroHeight() { send(["t": "zero_height"]) }
+    /// Turn the view, in degrees (+ = right).
+    func turn(_ degrees: Double) { send(["t": "turn", "v": degrees]) }
     func capture(delay: Int = 0, chatbox: Bool = false, burst: Int = 1) {
         send(["t": "capture", "delay": delay, "chatbox": chatbox, "burst": burst])
     }
@@ -172,6 +182,11 @@ final class HelperLink: ObservableObject {
     func setChatboxStatus(_ on: Bool) { send(["t": "chatbox_status", "v": on]) }
     func setSelfie(_ on: Bool) { send(["t": "selfie", "v": on]) }
     func setLandscape(_ on: Bool) { send(["t": "orientation", "landscape": on]) }
+    func setFrameMe(_ on: Bool) { send(["t": "frame_me", "v": on]) }
+    /// Fly the camera once around you.
+    func orbit() { send(["t": "orbit"]) }
+    /// Show or hide something in the picture: LocalPlayer, RemotePlayer, ...
+    func show(_ key: String, _ on: Bool) { send(["t": "show", "key": key, "v": on]) }
     func rec(_ cmd: String) { send(["t": "rec", "v": cmd]) }
 
     // MARK: Receiving
@@ -207,6 +222,7 @@ final class HelperLink: ObservableObject {
             recording = msg["recording"] as? Bool ?? false
             playing = msg["playing"] as? Bool ?? false
             clipSeconds = msg["clip"] as? Double ?? 0
+            frameMe = msg["frame_me"] as? Bool ?? false
             if let n = msg["note"] as? String, !n.isEmpty { show(n) }
             onStatus?(msg)
         case "cam":
@@ -214,6 +230,8 @@ final class HelperLink: ObservableObject {
                 cam.merge(state) { _, new in new }
                 camRevision += 1
             }
+        case "placed":
+            onPlaced?(msg["ok"] as? Bool ?? false)
         case "photo":
             if let path = msg["path"] as? String, let port = msg["port"] as? Int {
                 Task { await self.downloadPhoto(path: path, port: port) }

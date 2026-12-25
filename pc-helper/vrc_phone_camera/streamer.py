@@ -18,7 +18,7 @@ from typing import Iterator
 import av
 import numpy as np
 from aiohttp import web
-from aiortc import RTCPeerConnection, RTCSessionDescription, VideoStreamTrack
+from aiortc import RTCConfiguration, RTCPeerConnection, RTCSessionDescription, VideoStreamTrack
 from aiortc import rtcrtpsender
 from aiortc.codecs import h264 as aiortc_h264
 
@@ -34,10 +34,18 @@ class FrameSource:
         self._frame: np.ndarray | None = None
         self._seq = 0
         self._cond = threading.Condition()
+        self._at = -10.0
+        self.sender = ""  # Spout's name for the program the pictures come from
         self.status = "starting"
+
+    @property
+    def live(self) -> bool:
+        """Pictures are coming in right now."""
+        return time.perf_counter() - self._at < 2
 
     def publish(self, frame: np.ndarray) -> None:
         with self._cond:
+            self._at = time.perf_counter()
             self._frame = frame
             self._seq += 1
             self._cond.notify_all()
@@ -85,7 +93,7 @@ class SpoutSource(FrameSource):
 
     def __init__(self, sender: str = "", flip: bool = False) -> None:
         super().__init__()
-        self.sender = sender
+        self.want = sender
         self.flip = flip
 
     def run(self) -> None:
@@ -97,8 +105,8 @@ class SpoutSource(FrameSource):
             log.error(self.status)
             return
         with SpoutGL.SpoutReceiver() as rx:
-            if self.sender:
-                rx.setReceiverName(self.sender)
+            if self.want:
+                rx.setReceiverName(self.want)
             try:
                 senders = rx.getSenderList()
                 log.info("Spout senders found: %s", senders or "none yet")
@@ -121,7 +129,8 @@ class SpoutSource(FrameSource):
                     if w == 0 or h == 0:
                         continue
                     buf = np.zeros((h, w, 4), np.uint8)
-                    log.info("Spout connected: %dx%d", w, h)
+                    self.sender = str(rx.getSenderName() or "")
+                    log.info("Spout connected: %s %dx%d", self.sender, w, h)
                     self.status = f"Spout {w}x{h}"
                     continue
                 if rx.isFrameNew():
@@ -442,10 +451,10 @@ class LossController:
 
 
 class Streamer:
-    def __init__(self, source: FrameSource, path: str = "vrc", port: int = 8889,
+    def __init__(self, source: FrameSource, path: str = "vrc",
                  size: tuple[int, int] | None | str = "auto", max_fps: int = 60,
                  opts: VideoOptions | None = None) -> None:
-        self.source, self.path, self.port, self.size, self.max_fps = source, path, port, size, max_fps
+        self.source, self.path, self.size, self.max_fps = source, path, size, max_fps
         self.opts = opts or VideoOptions()
         self.pcs: set[RTCPeerConnection] = set()
 
@@ -453,11 +462,14 @@ class Streamer:
         offer = await request.text()
         # A reconnecting phone leaves its old connection behind until it times
         # out, still encoding video. Close older viewers from the same device.
-        for old in [p for p in self.pcs if getattr(p, "_viewer", None) == request.remote]:
+        # Browser tabs say which one they are, so two tabs don't close each other.
+        viewer = request.query.get("viewer") or request.remote
+        for old in [p for p in self.pcs if getattr(p, "_viewer", None) == viewer]:
             self.pcs.discard(old)
-            await old.close()
-        pc = RTCPeerConnection()
-        pc._viewer = request.remote  # type: ignore[attr-defined]
+            # Don't wait for it: on Windows, closing can hang and would take the new video with it.
+            self.closing = asyncio.ensure_future(old.close())
+        pc = RTCPeerConnection(RTCConfiguration(iceServers=[]))  # home network only, no outside servers
+        pc._viewer = viewer  # type: ignore[attr-defined]
         self.pcs.add(pc)
 
         @pc.on("connectionstatechange")
@@ -468,6 +480,8 @@ class Streamer:
                 self.pcs.discard(pc)
 
         await pc.setRemoteDescription(RTCSessionDescription(sdp=only_h264(offer), type="offer"))
+        if pc not in self.pcs:
+            raise web.HTTPConflict(text="This viewer has connected again meanwhile")
         track = SourceTrack(self.source, self.size, self.max_fps, self.opts)
         sender = pc.addTrack(track)
         await pc.setLocalDescription(await pc.createAnswer())
@@ -481,19 +495,14 @@ class Streamer:
     async def player(self, request: web.Request) -> web.Response:
         return web.Response(text=PLAYER_HTML, content_type="text/html")
 
-    async def run(self) -> None:
+    async def start(self, app: web.Application) -> None:
+        """Start capturing and add the video's addresses to the web server."""
         install_encoder()
         name, _ = await asyncio.get_running_loop().run_in_executor(None, pick_encoder)
         if self.size == "auto":
             self.size = auto_box(name)
         log.info("Video size: up to %s", "source size" if self.size is None else "%dx%d" % self.size)
         self.source.start()
-        app = web.Application()
         app.router.add_post(f"/{self.path}/whep", self.whep)
         app.router.add_route("OPTIONS", f"/{self.path}/whep", self.options)
         app.router.add_get(f"/{self.path}", self.player)
-        runner = web.AppRunner(app, access_log=None)
-        await runner.setup()
-        await web.TCPSite(runner, "0.0.0.0", self.port).start()
-        log.info("Video on http://<this PC's IP>:%d/%s", self.port, self.path)
-        await asyncio.Event().wait()

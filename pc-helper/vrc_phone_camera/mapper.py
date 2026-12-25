@@ -88,6 +88,31 @@ class PoseMapper:
             self._origin_cam = CameraPose(current.pos, self._origin_cam.rot)  # type: ignore[union-attr]
             self._origin_phone_pos = arkit_to_unity_pos(phone_pos)
 
+    def turn(self, deg: float, pivot: Vec3 | None, phone_pos: Vec3, phone_rot: Quat) -> Vec3 | None:
+        """Turn the view and all further movement by `deg` (+ = right) around `pivot`, or
+        around the camera itself. For when the avatar turned with the joystick, so the
+        room and the world no longer line up. Returns the camera's new position."""
+        current = self.map(phone_pos, phone_rot)
+        if current is None:
+            return None
+        q = q_axis_angle((0, 1, 0), deg)
+        c = pivot or current.pos
+        r = q_rotate(q, (current.pos[0] - c[0], current.pos[1] - c[1], current.pos[2] - c[2]))
+        pos = (c[0] + r[0], c[1] + r[1], c[2] + r[2])
+        self._yaw_fix = q_norm(q_mul(q, self._yaw_fix))
+        self.reanchor_position(pos, phone_pos)
+        return pos
+
+    def nudge(self, d: Vec3) -> None:
+        """Move the camera, and everything the phone does from now on, by `d`."""
+        if self._origin_cam is not None:
+            o = self._origin_cam
+            self._origin_cam = CameraPose((o.pos[0] + d[0], o.pos[1] + d[1], o.pos[2] + d[2]), o.rot)
+
+    def clear(self) -> None:
+        """Forget the calibration."""
+        self._origin_cam = self._origin_phone_pos = None
+
     def reanchor_position(self, cam_pos: Vec3, phone_pos: Vec3) -> None:
         """Keep the camera where it is while the phone's position jumps
         (e.g. ARKit re-finding its place). Heading alignment is kept."""

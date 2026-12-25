@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">VRC Phone Camera</string>
+    <string name="searching">Looking for your PC…</string>
+    <string name="how">Start VRC Phone Camera on your PC. This phone must be on the same Wi-Fi.</string>
+    <string name="not_found">Can\'t find your PC. Is VRC Phone Camera running on it? You can also type the address its setup page shows.</string>
+    <string name="lost">Couldn\'t open %s. Is VRC Phone Camera running on the PC?</string>
+    <string name="other">Which PC? Type its address, or leave it empty to search.</string>
+    <string name="address">PC address, like 192.168.1.20</string>
+    <string name="connect">Connect</string>
+    <string name="why_camera">Allow the camera so the VRChat camera can follow your phone. The picture stays on your phone.</string>
+    <string name="ar_notice">This app runs on Google Play Services for AR (ARCore), which is provided by Google and governed by the Google Privacy Policy (policies.google.com/privacy) and the Google Terms of Service (policies.google.com/terms).</string>
+    <style name="App" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@android:color/black</item>
+        <item name="android:colorAccent">#66D9D1</item>
+        <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
+    </style>
+</resources>

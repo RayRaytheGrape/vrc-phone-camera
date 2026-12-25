@@ -13,6 +13,7 @@ import json
 import logging
 import threading
 import time
+import urllib.error
 import urllib.request
 from typing import Any, Callable
 
@@ -44,6 +45,7 @@ class VRChatQuery:
         self.on_osc_port = on_osc_port
         self.interval = interval
         self.http_port: int | None = None
+        self.running: bool | None = None  # None until VRChat has been found once
         self._zc = None
 
     # ---- discovery ----
@@ -65,14 +67,14 @@ class VRChatQuery:
 
             def remove_service(self, zc, type_, name):
                 if name.startswith("VRChat-Client"):
-                    query.http_port = None
+                    query.http_port, query.running = None, False
 
             def _check(self, zc, type_, name):
                 if not name.startswith("VRChat-Client"):
                     return
                 info = zc.get_service_info(type_, name, 2000)
                 if info and info.port and info.port != query.http_port:
-                    query.http_port = info.port
+                    query.http_port, query.running = info.port, True
                     log.info("Found VRChat (OSCQuery port %d)", info.port)
                     query._read_host_info()
 
@@ -84,6 +86,15 @@ class VRChatQuery:
         url = f"http://127.0.0.1:{self.http_port}{path}"
         with urllib.request.urlopen(url, timeout=1.0) as r:  # noqa: S310 - local VRChat only
             return json.loads(r.read().decode("utf-8"))
+
+    def read(self, path: str) -> dict[str, Any]:
+        """Ask for one address right now. Empty if VRChat doesn't answer or doesn't have it."""
+        if not self.http_port:
+            return {}
+        try:
+            return flatten(self._get(path))
+        except Exception:  # noqa: BLE001
+            return {}
 
     def _read_host_info(self) -> None:
         try:
@@ -116,11 +127,13 @@ class VRChatQuery:
                 continue
             last_full = time.monotonic()
             try:
-                values = flatten(self._get("/usercamera"))
-                failures = 0
+                values = {**flatten(self._get("/usercamera")), **self.read("/avatar/eyeheight")}
+                failures, self.running = 0, True
                 if values:
                     self.on_values(values)
             except Exception as e:  # noqa: BLE001
                 failures += 1
+                if failures >= 5 and not isinstance(e, urllib.error.HTTPError):
+                    self.running = False  # not even an error message: it has gone
                 if failures == 5:
                     log.info("Can't read VRChat's camera state right now (%s)", e)

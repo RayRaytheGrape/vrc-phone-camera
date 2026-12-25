@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VRC Phone Camera on this PC</title>
+<link rel="icon" href="/icon-192.png">
+<style>
+  :root { --tile: #1a3b3d; --border: #387370; --accent: #66d9d1; --good: #5fe08a; --warn: #ffb454; }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; min-height: 100vh; padding: 28px 20px 40px; color: #fff; font: 16px/1.5 "Segoe UI", system-ui, sans-serif;
+    background: linear-gradient(#2b1c61, #0f0d2e) fixed; }
+  main { max-width: 860px; margin: 0 auto; display: grid; gap: 18px; }
+  header { display: flex; align-items: center; gap: 14px; }
+  header img { width: 56px; border-radius: 14px; }
+  h1 { margin: 0; font-size: 24px; line-height: 1.2; }
+  h2 { margin: 0 0 8px; font-size: 19px; }
+  p { margin: 0 0 10px; }
+  header p, .dim { margin: 0; color: #ffffffb0; }
+  section, details { background: #14102ecc; border: 1px solid var(--border); border-radius: 20px; padding: 20px; }
+  a { color: var(--accent); }
+  a.big, button { display: inline-block; padding: 11px 18px; border-radius: 12px; border: 0; background: var(--accent); color: #0b2b2a;
+    font: inherit; font-weight: 600; text-decoration: none; cursor: pointer; }
+  a.quiet, button.quiet { background: var(--tile); color: #fff; box-shadow: inset 0 0 0 1px var(--border); }
+  a.big:hover, button:hover { filter: brightness(1.12); }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  #connect { display: flex; flex-wrap: wrap; gap: 24px; align-items: center; }
+  #connect > div { flex: 1 1 320px; }
+  #qr { width: 220px; height: 220px; border-radius: 16px; background: #fff; }
+  ol { margin: 0 0 14px; padding-left: 22px; }
+  code { padding: 2px 7px; border-radius: 7px; background: #ffffff1c; font: 600 15px Consolas, monospace; user-select: all; }
+  #checks { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; }
+  #checks li { display: grid; grid-template-columns: 26px 1fr; gap: 2px 12px; }
+  #checks i { grid-row: span 2; width: 24px; height: 24px; border-radius: 50%; border: 2px solid #ffffff55; }
+  #checks .ok i { border-color: var(--good); background: var(--good) no-repeat center/14px url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 14' fill='none' stroke='%230f0d2e' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 7.5l3 3 6-7'/%3E%3C/svg%3E"); }
+  #checks .next i { border-color: var(--warn); box-shadow: 0 0 0 4px #ffb45433; }
+  #checks b { font-weight: 600; }
+  #checks span { color: #ffffffb0; font-size: 15px; }
+  #checks .ok span { display: none; }
+  #checks .ok b { line-height: 24px; }
+  .buttons { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 12px; }
+  .banner { border-color: var(--accent); }
+  .banner.bad { border-color: var(--warn); }
+  summary { cursor: pointer; font-weight: 600; }
+  details p, details ul { margin: 10px 0 0; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <img src="/icon-192.png" alt="">
+    <div><h1>VRC Phone Camera</h1><p id="about">Running on this PC</p></div>
+  </header>
+
+  <section class="banner bad" id="gone" hidden>
+    <h2>The app was closed</h2>
+    <p class="dim">Start VRC Phone Camera again and this page carries on.</p>
+  </section>
+  <section class="banner" id="update" hidden>
+    <h2></h2>
+    <p class="dim">Download it, close this version, and start the new one. Your phone app keeps working.</p>
+    <div class="buttons"><a class="big" href="https://github.com/RayRaytheGrape/vrc-phone-camera/releases/latest">Get the new version</a></div>
+  </section>
+
+  <section id="connect">
+    <img id="qr" alt="QR code with this PC's address">
+    <div>
+      <h2>Connect your phone</h2>
+      <ol>
+        <li>Put the phone on the same Wi-Fi as this PC.</li>
+        <li>Scan the code with the phone's camera, or type <code id="address"></code> into its browser.</li>
+      </ol>
+      <p class="dim" id="others" hidden>Doesn't open? Try </p>
+      <div class="buttons"><a class="big" href="/">Use it on this PC</a></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>Is everything working?</h2>
+    <ul id="checks">
+      <li data-key="osc"><i></i><b>VRChat found</b><span>Start VRChat. Then turn on OSC: open the Action Menu (the round menu), then Options, OSC, Enabled.</span></li>
+      <li data-key="camera"><i></i><b>VRChat's camera open</b><span>In VRChat, open your menu and choose Camera. Keep the camera's menu open while you film.</span></li>
+      <li data-key="video"><i></i><b>Picture arriving</b><span>In the camera's menu, choose Stream. This app turns on the rest.</span></li>
+      <li data-key="phone"><i></i><b>Phone connected</b><span>Scan the code above, or open the app on your phone.</span></li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>Walk around with your phone as the camera</h2>
+    <p>In a browser you aim by dragging and move with a stick. The apps also follow the phone's real movement, as if you held the camera itself.</p>
+    <div class="buttons">
+      <a class="big quiet" href="https://github.com/RayRaytheGrape/vrc-phone-camera/releases/latest/download/VRCPhoneCamera.apk">Android app</a>
+      <a class="big quiet" href="https://github.com/RayRaytheGrape/vrc-phone-camera#install-the-iphone-app">iPhone app</a>
+    </div>
+  </section>
+
+  <details>
+    <summary>My phone can't open the page</summary>
+    <ul>
+      <li>Windows may be blocking it. Open the Start menu, type <b>Allow an app through Windows Firewall</b>, choose Change settings, find <b>VRCPhoneCamera</b> and tick <b>Private</b>. If it isn't in the list, close this app, start it again and choose Allow when Windows asks.</li>
+      <li>Windows must treat your Wi-Fi as a private network: Settings, Network &amp; internet, your network's properties, <b>Private network</b>.</li>
+      <li>Guest Wi-Fi often stops devices from seeing each other. Use your normal Wi-Fi. The PC can be on a cable to the same router.</li>
+      <li>Turn off VPN apps on the phone and the PC while you connect.</li>
+    </ul>
+  </details>
+  <p class="dim">You can close this page. The app keeps running in its own window; close that window to stop it.</p>
+</main>
+
+<script>
+"use strict";
+const $ = (s) => document.querySelector(s);
+let ip = null, shownIps = "";
+
+function show(s) {
+  $("#about").textContent = `Version ${s.version}, running on this PC`;
+  if (shownIps !== s.ips.join()) {               // first time, or the PC changed networks
+    shownIps = s.ips.join();
+    use(s.ips[0], s.port);
+    $("#others").hidden = s.ips.length < 2;
+    $("#others").replaceChildren("Doesn't open? This PC has more addresses: ",
+      ...s.ips.flatMap((a) => {
+        const b = document.createElement("button");
+        b.className = "quiet";
+        b.textContent = a;
+        b.style.cssText = "padding:3px 10px;margin:2px 4px";
+        b.onclick = () => use(a, s.port);
+        return b;
+      }));
+  }
+  const phones = s.devices.map((d) => d.name).filter((n) => n !== "PC browser");
+  const ok = { osc: s.osc, camera: s.vrchat, video: s.video_ok, phone: phones.length > 0 };
+  let first = true;
+  for (const li of document.querySelectorAll("#checks li")) {
+    const done = ok[li.dataset.key];
+    li.className = done ? "ok" : first ? "next" : "";
+    if (!done) first = false;
+  }
+  $("[data-key=phone] b").textContent = phones.length ? "Connected: " + phones.join(", ") : "Phone connected";
+}
+
+function use(address, port) {
+  ip = address;
+  $("#address").textContent = `${ip}:${port}`;
+  $("#qr").src = "/qr.svg?ip=" + ip;
+}
+
+async function check() {
+  try {
+    const s = await (await fetch("/api/state", { cache: "no-store" })).json();
+    $("#gone").hidden = true;
+    show(s);
+    return s;
+  } catch { $("#gone").hidden = false; }
+}
+
+async function checkUpdate(mine) {
+  try {
+    const r = await fetch("https://api.github.com/repos/RayRaytheGrape/vrc-phone-camera/releases/latest");
+    const latest = (await r.json()).tag_name.replace(/^v/, "");
+    const [a, b] = [latest, mine].map((v) => v.split(".").map(Number));
+    const newer = a.map((n, i) => n - (b[i] || 0)).find((d) => d) > 0;
+    $("#update h2").textContent = `Version ${latest} is out`;
+    $("#update").hidden = !newer;
+  } catch { /* offline, or nothing released yet */ }
+}
+
+check().then((s) => s && checkUpdate(s.version));
+setInterval(check, 2000);
+</script>
+</body>
+</html>
