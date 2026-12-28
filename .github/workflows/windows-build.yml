@@ -31,6 +31,8 @@ jobs:
         run: >
           pyinstaller --onefile --console --name VRCPhoneCamera
           --collect-all aiortc --collect-all av --collect-all SpoutGL --collect-submodules aioice --collect-submodules zeroconf
+          --add-data "vrc_phone_camera/web;vrc_phone_camera/web"
+          --add-data "../VERSION;."
           run_app.py
       - name: Smoke test
         working-directory: pc-helper
